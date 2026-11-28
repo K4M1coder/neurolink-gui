@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dynamic NeuroLink command-help discovery.
 - Agent Manager constitution, resume protocol, and branch-aware hooks.
 
+### Changed
+
+- Preserve Windows paths and quoted prompts as separate CLI arguments.
+- Discover the selectable command list from the installed NeuroLink top-level help.
+- Apply working directories and explicit distributions consistently to WSL discovery and execution.
+- Expand secret-shaped output redaction for bearer tokens and JWT values.
+
 ## [0.1.0] - 2026-11-27
 
 ### Added

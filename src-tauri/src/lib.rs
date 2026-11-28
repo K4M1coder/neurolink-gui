@@ -1,5 +1,5 @@
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -18,10 +18,148 @@ struct RunRequest {
     distro: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct EnvironmentRequest {
+    distro: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ManageRequest {
+    action: String,
+    distro: Option<String>,
+}
+
+#[derive(Serialize)]
+struct EnvironmentStatus {
+    runtime: String,
+    node: Option<String>,
+    npm: Option<String>,
+    neurolink: Option<String>,
+    wsl_distributions: Vec<String>,
+}
+
+fn wsl_command(distro: &str, program: &str, args: &[&str]) -> Command {
+    let mut command = Command::new("wsl.exe");
+    command.arg("-d").arg(distro).arg("--").arg(program);
+    command.args(args);
+    command
+}
+
+fn command_output(command: &mut Command) -> Option<String> {
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!value.is_empty()).then_some(redact(&value))
+}
+
+fn inspect_native_version(program: &str, args: &[&str]) -> Option<String> {
+    command_output(&mut Command::new(program).args(args))
+}
+
+fn inspect_environment_status(distro: Option<String>) -> EnvironmentStatus {
+    let runtime = if distro.is_some() { "wsl" } else if cfg!(windows) { "windows" } else { "linux" }.to_string();
+    let (node, npm, neurolink) = if let Some(distro) = distro.as_deref() {
+        (
+            command_output(&mut wsl_command(distro, "node", &["--version"])),
+            command_output(&mut wsl_command(distro, "npm", &["--version"])),
+            command_output(&mut wsl_command(distro, "neurolink", &["--version"])),
+        )
+    } else if cfg!(windows) {
+        (
+            inspect_native_version("node.exe", &["--version"]),
+            inspect_native_version("npm.cmd", &["--version"]),
+            inspect_native_version("neurolink.cmd", &["--version"]),
+        )
+    } else {
+        (
+            inspect_native_version("node", &["--version"]),
+            inspect_native_version("npm", &["--version"]),
+            inspect_native_version("neurolink", &["--version"]),
+        )
+    };
+
+    let mut wsl_distributions = Vec::new();
+    if cfg!(windows) {
+        if let Some(output) = command_output(&mut {
+            let mut command = Command::new("wsl.exe");
+            command.arg("-l").arg("-q");
+            command
+        }) {
+            wsl_distributions = output
+                .lines()
+                .map(|line| line.trim().trim_end_matches('\0').to_string())
+                .filter(|line| !line.is_empty())
+                .collect();
+        }
+    }
+
+    EnvironmentStatus {
+        runtime,
+        node,
+        npm,
+        neurolink,
+        wsl_distributions,
+    }
+}
+
+fn build_npm_command(action: &str, distro: Option<&str>) -> Result<Command, String> {
+    let mut arguments = match action {
+        "install" => vec!["install".to_string(), "-g".to_string(), "@juspay/neurolink".to_string()],
+        "update" => vec!["update".to_string(), "-g".to_string(), "@juspay/neurolink".to_string()],
+        "uninstall" => vec!["uninstall".to_string(), "-g".to_string(), "@juspay/neurolink".to_string()],
+        _ => return Err("Unsupported npm action".to_string()),
+    };
+
+    if let Some(distro) = distro {
+        let mut command = Command::new("wsl.exe");
+        command.arg("-d").arg(distro).arg("--").arg("npm");
+        command.args(arguments.drain(..));
+        Ok(command)
+    } else if cfg!(windows) {
+        let mut command = Command::new("npm.cmd");
+        command.args(arguments);
+        Ok(command)
+    } else {
+        let mut command = Command::new("npm");
+        command.args(arguments);
+        Ok(command)
+    }
+}
+
+#[tauri::command]
+fn inspect_environment(request: EnvironmentRequest) -> EnvironmentStatus {
+    inspect_environment_status(request.distro)
+}
+
+#[tauri::command]
+fn manage_neurolink(request: ManageRequest) -> Result<String, String> {
+    let mut command = build_npm_command(&request.action, request.distro.as_deref())?;
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let output = command.output().map_err(|error| {
+        redact(&format!("Unable to run npm: {error}"))
+    })?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let combined = format!(
+        "{}{}",
+        stdout,
+        if stderr.is_empty() { "" } else { &stderr }
+    );
+    if output.status.success() {
+        Ok(redact(&combined))
+    } else {
+        Err(redact(&format!("npm {} failed: {}", request.action, combined)))
+    }
+}
+
 fn redact(text: &str) -> String {
     let patterns = [
         (Regex::new(r"(?i)(api[_-]?key|access[_-]?token|password|secret)\s*[=:]\s*[^\s,;]+").unwrap(), "$1=[REDACTED]"),
         (Regex::new(r"\b(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,})\b").unwrap(), "[REDACTED]"),
+        (Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+\b").unwrap(), "Bearer [REDACTED]"),
+        (Regex::new(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b").unwrap(), "[REDACTED]"),
     ];
     let mut output = text.to_string();
     for (pattern, replacement) in patterns {
@@ -31,17 +169,22 @@ fn redact(text: &str) -> String {
 }
 
 fn build_command(request: &RunRequest) -> (String, Command) {
-    let mut command = if let Some(executable) = &request.executable {
-        Command::new(executable)
-    } else if cfg!(windows) {
-        Command::new("neurolink.cmd")
-    } else {
-        Command::new("neurolink")
-    };
+    let executable = request.executable.clone().unwrap_or_else(|| {
+        if cfg!(windows) {
+            "neurolink.cmd".to_string()
+        } else {
+            "neurolink".to_string()
+        }
+    });
+    let mut command = Command::new(&executable);
 
     if let Some(distro) = &request.distro {
         let mut wsl = Command::new("wsl.exe");
-        wsl.arg("-d").arg(distro).arg("--").arg("neurolink");
+        wsl.arg("-d").arg(distro);
+        if let Some(cwd) = &request.cwd {
+            wsl.arg("--cd").arg(cwd);
+        }
+        wsl.arg("--").arg(&executable);
         for arg in &request.args {
             wsl.arg(arg);
         }
@@ -77,7 +220,11 @@ fn discover_cli(request: RunRequest) -> Result<String, String> {
     }
     let mut command = if let Some(distro) = &request.distro {
         let mut wsl = Command::new("wsl.exe");
-        wsl.arg("-d").arg(distro).arg("--").arg("neurolink");
+        wsl.arg("-d").arg(distro);
+        if let Some(cwd) = &request.cwd {
+            wsl.arg("--cd").arg(cwd);
+        }
+        wsl.arg("--").arg(&executable);
         wsl.args(args);
         wsl
     } else {
@@ -167,7 +314,13 @@ pub fn run() {
         .manage(ProcessState {
             children: Arc::new(Mutex::new(HashMap::new())),
         })
-        .invoke_handler(tauri::generate_handler![discover_cli, run_cli, cancel_cli])
+        .invoke_handler(tauri::generate_handler![
+            discover_cli,
+            run_cli,
+            cancel_cli,
+            inspect_environment,
+            manage_neurolink
+        ])
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -184,13 +337,81 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::redact;
+    use super::{build_command, build_npm_command, discover_cli, redact, RunRequest};
 
     #[test]
     fn redacts_assignments_and_token_shapes() {
-        let input = "OPENAI_API_KEY=sk-abcdefghijklmnop --password secret";
+        let input = "OPENAI_API_KEY=sk-abcdefghijklmnop --password secret Bearer abc123def";
         let result = redact(input);
         assert!(!result.contains("sk-abcdefghijklmnop"));
+        assert!(!result.contains("abc123def"));
         assert!(result.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn builds_shell_free_wsl_command_with_explicit_cwd() {
+        let request = RunRequest {
+            executable: Some("neurolink".to_string()),
+            args: vec!["generate".to_string(), "Hello world".to_string()],
+            cwd: Some("/workspace".to_string()),
+            distro: Some("Ubuntu".to_string()),
+        };
+        let (program, command) = build_command(&request);
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+
+        assert_eq!(program, "wsl.exe");
+        assert_eq!(
+            args,
+            vec![
+                "-d",
+                "Ubuntu",
+                "--cd",
+                "/workspace",
+                "--",
+                "neurolink",
+                "generate",
+                "Hello world",
+            ]
+        );
+    }
+
+    #[test]
+    fn reports_missing_executable_clearly() {
+        let request = RunRequest {
+            executable: Some("__neurolink_missing_for_test__".to_string()),
+            args: vec![],
+            cwd: None,
+            distro: None,
+        };
+        let error = discover_cli(request).expect_err("missing executable must fail");
+
+        assert!(error.contains("Unable to start NeuroLink executable"));
+    }
+
+    #[test]
+    fn builds_wsl_npm_install_argument_array() {
+        let command = build_npm_command("install", Some("Ubuntu")).unwrap();
+        let program = command.get_program().to_string_lossy().into_owned();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+
+        assert_eq!(program, "wsl.exe");
+        assert_eq!(
+            args,
+            vec![
+                "-d",
+                "Ubuntu",
+                "--",
+                "npm",
+                "install",
+                "-g",
+                "@juspay/neurolink",
+            ]
+        );
     }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildCliInvocation, redactPreview, splitArgumentText } from './cli'
+import { buildCliInvocation, parseTopLevelCommands, redactPreview, splitArgumentText } from './cli'
 
 describe('CLI argument parsing', () => {
   it('preserves quoted prompts and repeatable options', () => {
@@ -17,8 +17,30 @@ describe('CLI argument parsing', () => {
       })
   })
 
+  it('preserves Windows paths in arguments', () => {
+    expect(splitArgumentText('--file C:\\Users\\name\\image.png'))
+      .toEqual(['--file', 'C:\\Users\\name\\image.png'])
+  })
+
   it('redacts API keys and secret assignments', () => {
-    expect(redactPreview('OPENAI_API_KEY=sk-abcdefghijk --password secret'))
-      .not.toContain('sk-abcdefghijk')
+    const result = redactPreview('OPENAI_API_KEY=sk-abcdefghijk --password secret Bearer abc123def')
+    expect(result).not.toContain('sk-abcdefghijk')
+    expect(result).not.toContain('Bearer abc123def')
+  })
+
+  it('parses commands from authoritative top-level help', () => {
+    const help = [
+      'Usage: neurolink [command]',
+      '',
+      'Commands:',
+      '  generate  Generate a response',
+      '  stream    Stream a response',
+      '  models    List models',
+      '',
+      'Options:',
+      '  --help',
+    ].join('\n')
+
+    expect(parseTopLevelCommands(help)).toEqual(['generate', 'stream', 'models'])
   })
 })

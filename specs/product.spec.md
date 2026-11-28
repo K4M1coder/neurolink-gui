@@ -34,3 +34,14 @@ runner; they are never joined into and evaluated as a shell command.
 5. A running process can be cancelled.
 6. Secret-shaped output is redacted.
 7. Native Windows and Linux paths are never shell-interpolated.
+8. The GUI detects Node.js, npm, NeuroLink, and the target runtime.
+9. The GUI can install, update, and verify NeuroLink globally in native Windows
+   or a selected WSL distribution.
+10. The GUI exposes the NeuroLink `config` workflows init, show, validate,
+    export, and reset with destructive reset confirmation.
+11. The GUI discovers providers and exposes provider status, setup, and
+    authentication workflows.
+12. The GUI exposes model list, search, best, resolve, compare, and stats
+    workflows using the installed CLI as the source of truth.
+13. API keys, OAuth tokens, and other secret-shaped values are never persisted
+    or displayed by the GUI.
