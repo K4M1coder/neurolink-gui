@@ -32,6 +32,7 @@ function App() {
   const [modelQuery, setModelQuery] = useState('')
   const [modelToResolve, setModelToResolve] = useState('')
   const [modelsToCompare, setModelsToCompare] = useState('')
+  const [stdinText, setStdinText] = useState('')
   const unlistenRef = useRef<Array<() => void>>([])
 
   useEffect(() => {
@@ -104,6 +105,16 @@ function App() {
   const cancel = async () => {
     if (!sessionId) return
     await invoke('cancel_cli', { sessionId })
+  }
+
+  const sendInput = async () => {
+    if (!sessionId || !stdinText.trim()) return
+    try {
+      await invoke('send_cli_input', { sessionId, input: stdinText })
+      setStdinText('')
+    } catch (error) {
+      setOutput((current) => `${current}${redactPreview(String(error))}\n`)
+    }
   }
 
   const loadHelp = async () => {
@@ -318,6 +329,21 @@ function App() {
               <button type="button" onClick={run} disabled={status === 'Running'}>Run</button>
               <button type="button" className="danger" onClick={cancel} disabled={!sessionId}>Cancel</button>
             </div>
+            {sessionId && (
+              <div className="interactive-input">
+                <label htmlFor="stdin">Interactive response</label>
+                <input
+                  id="stdin"
+                  value={stdinText}
+                  onChange={(event) => setStdinText(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') sendInput()
+                  }}
+                  placeholder="Answer a NeuroLink setup prompt"
+                />
+                <button type="button" className="secondary" onClick={sendInput}>Send</button>
+              </div>
+            )}
           </div>
         )}
 

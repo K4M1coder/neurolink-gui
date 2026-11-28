@@ -2,12 +2,14 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, State};
 
 struct ProcessState {
     children: Arc<Mutex<HashMap<String, Child>>>,
+    stdin: Arc<Mutex<HashMap<String, ChildStdin>>>,
 }
 
 #[derive(Deserialize)]
@@ -257,7 +259,7 @@ fn run_cli(app: tauri::AppHandle, state: State<'_, ProcessState>, request: RunRe
     let session_id = uuid::Uuid::new_v4().to_string();
     let (_, mut command) = build_command(&request);
     command
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -266,11 +268,16 @@ fn run_cli(app: tauri::AppHandle, state: State<'_, ProcessState>, request: RunRe
     })?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
+    let stdin = child.stdin.take();
     state.children.lock().unwrap().insert(session_id.clone(), child);
+    if let Some(stdin) = stdin {
+        state.stdin.lock().unwrap().insert(session_id.clone(), stdin);
+    }
 
     let event_name = format!("neurolink-output-{session_id}");
     let finished_name = format!("neurolink-finished-{session_id}");
     let children = state.children.clone();
+    let stdin = state.stdin.clone();
     let id = session_id.clone();
     std::thread::spawn(move || {
         if let Some(stdout) = stdout {
@@ -291,6 +298,7 @@ fn run_cli(app: tauri::AppHandle, state: State<'_, ProcessState>, request: RunRe
             .get_mut(&id)
             .and_then(|child| child.wait().ok());
         children.lock().unwrap().remove(&id);
+        stdin.lock().unwrap().remove(&id);
         let _ = app.emit(&finished_name, status.map(|value| value.code()).unwrap_or(None));
     });
 
@@ -302,10 +310,29 @@ fn cancel_cli(state: State<'_, ProcessState>, session_id: String) -> Result<bool
     let mut children = state.children.lock().map_err(|_| "Process state unavailable")?;
     if let Some(child) = children.get_mut(&session_id) {
         child.kill().map_err(|error| format!("Unable to cancel process: {error}"))?;
+        state.stdin.lock().unwrap().remove(&session_id);
         Ok(true)
     } else {
         Ok(false)
     }
+}
+
+#[tauri::command]
+fn send_cli_input(
+    state: State<'_, ProcessState>,
+    session_id: String,
+    input: String,
+) -> Result<bool, String> {
+    let mut stdin = state.stdin.lock().map_err(|_| "Process input unavailable")?;
+    let process_stdin = stdin
+        .get_mut(&session_id)
+        .ok_or_else(|| "No active process input".to_string())?;
+    writeln!(process_stdin, "{input}")
+        .map_err(|error| redact(&format!("Unable to send process input: {error}")))?;
+    process_stdin
+        .flush()
+        .map_err(|error| redact(&format!("Unable to flush process input: {error}")))?;
+    Ok(true)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -313,11 +340,13 @@ pub fn run() {
     tauri::Builder::default()
         .manage(ProcessState {
             children: Arc::new(Mutex::new(HashMap::new())),
+            stdin: Arc::new(Mutex::new(HashMap::new())),
         })
         .invoke_handler(tauri::generate_handler![
             discover_cli,
             run_cli,
             cancel_cli,
+            send_cli_input,
             inspect_environment,
             manage_neurolink
         ])
