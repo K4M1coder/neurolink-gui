@@ -20,9 +20,9 @@
 
 ## 3. Installation and management
 
-- [ ] Detect Node.js, npm, NeuroLink and WSL runtimes.
-- [ ] Install/update/uninstall NeuroLink through npm argument arrays.
-- [ ] Expose configuration init, show, validate, export and reset.
-- [ ] Expose provider discovery, setup, status and authentication.
-- [ ] Expose model list, search, best, resolve, compare and stats.
-- [ ] Keep secrets out of persisted state, logs and UI output.
+- [x] Detect Node.js, npm, NeuroLink and WSL runtimes.
+- [x] Install/update/uninstall NeuroLink through npm argument arrays.
+- [x] Expose configuration init, show, validate, export and reset.
+- [x] Expose provider discovery, setup, status and authentication.
+- [x] Expose model list, search, best, resolve, compare and stats.
+- [x] Keep secrets out of persisted state, logs and UI output.

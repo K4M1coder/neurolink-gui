@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shell-free NeuroLink subprocess runner with streaming and cancellation.
 - Dynamic NeuroLink command-help discovery.
 - Agent Manager constitution, resume protocol, and branch-aware hooks.
+- Local environment inspection and NeuroLink npm install/update/uninstall management.
+- Dedicated Configuration, Providers, Authentication, Models, and Execute surfaces.
+- Interactive stdin bridge for CLI setup and authentication prompts.
 
 ### Changed
 
