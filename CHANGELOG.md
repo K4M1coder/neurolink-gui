@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Direct NeuroLink configuration discovery, editing, validation, backup,
   import/export, and atomic save.
 - Persistent, searchable, redacted activity logs.
+- CycloneDX SBOMs for JavaScript and Rust dependencies in application builds
+  and Tauri packages; Syft 1.34.1 is required.
 
 ### Changed
 
@@ -28,6 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Discover the selectable command list from the installed NeuroLink top-level help.
 - Apply working directories and explicit distributions consistently to WSL discovery and execution.
 - Expand secret-shaped output redaction for bearer tokens and JWT values.
+
+### Fixed
+
+- Generate SBOMs for direct Vite builds as well as package-script builds.
+- Generate SBOMs for standalone Cargo builds, including regeneration when
+  an inventory is missing; Cargo builds now require Node.js and Syft.
 
 ## [0.1.0] - 2026-11-27
 

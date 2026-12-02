@@ -24,6 +24,11 @@ jobs:
           node-version: 24
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install pinned Syft
+        id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          syft-version: v1.34.1
       - name: Install Linux Tauri dependencies
         if: runner.os == 'Linux'
         run: |
@@ -32,6 +37,27 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
       - run: pnpm lint
+      - run: pnpm sbom:test
+        env:
+          SYFT_BINARY: ${{ steps.syft.outputs.cmd }}
       - run: pnpm build
+        env:
+          SYFT_BINARY: ${{ steps.syft.outputs.cmd }}
       - run: cargo test --manifest-path src-tauri/Cargo.toml
+        env:
+          SYFT_BINARY: ${{ steps.syft.outputs.cmd }}
+      - run: node --test scripts/sbom/cargo.check.mjs
+        env:
+          SYFT_BINARY: ${{ steps.syft.outputs.cmd }}
       - run: pnpm tauri build --debug
+        env:
+          SYFT_BINARY: ${{ steps.syft.outputs.cmd }}
+      - name: Retain packages and SBOMs
+        uses: actions/upload-artifact@v4
+        with:
+          name: application-and-sboms-${{ matrix.os }}
+          path: |
+            dist/sbom/*.cdx.json
+            src-tauri/target/release/bundle/
+            src-tauri/target/debug/bundle/
+          if-no-files-found: error

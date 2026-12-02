@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "sbom:test": "node --test scripts/sbom/generate.check.mjs",
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest run",
