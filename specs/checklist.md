@@ -51,3 +51,8 @@ The Windows descendant-cancellation regression test is intentionally ignored
 in normal runs. Running it explicitly demonstrates that a synthetic descendant
 can survive cancellation and keep output pipes open; this is not a passing
 cancellation scenario.
+
+NeuroLink 13.20.2 token-store locking is best-effort and can proceed unlocked.
+The isolated sequential account tests do not establish safety against concurrent
+CLI or proxy writers.
+

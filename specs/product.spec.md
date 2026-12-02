@@ -30,6 +30,9 @@ Account removal and Codex login import have additionally been exercised
 against synthetic, isolated native NeuroLink stores. Account proxy-pool
 enable/disable operations must target one selected account, require explicit
 confirmation, preserve other accounts and refresh discovery after success.
+NeuroLink 13.20.2 uses a best-effort token-store lock that can proceed without
+a lock after a timeout or certain errors. Concurrent external writes are not
+protected by the GUI's in-process action guard and may cause lost updates.
 Token status must not be presented as proxy-pool status, which the observed
 JSON account list does not expose. Other operations require isolated
 runtime tests before their effects are exposed as verified mutations.
