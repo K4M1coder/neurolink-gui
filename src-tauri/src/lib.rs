@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::io::Write;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, State};
 
@@ -29,6 +31,25 @@ struct EnvironmentRequest {
 struct ManageRequest {
     action: String,
     distro: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ConfigRequest {
+    path: Option<String>,
+    distro: Option<String>,
+    content: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ConfigDocument {
+    path: String,
+    content: String,
+}
+
+#[derive(Serialize)]
+struct ConfigWriteResult {
+    path: String,
+    backup_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -154,6 +175,153 @@ fn manage_neurolink(request: ManageRequest) -> Result<String, String> {
     } else {
         Err(redact(&format!("npm {} failed: {}", request.action, combined)))
     }
+}
+
+fn native_home() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("USERPROFILE").map(PathBuf::from)
+    } else {
+        std::env::var_os("HOME").map(PathBuf::from)
+    }
+}
+
+fn validate_config_content(path: &str, content: &str) -> Result<(), String> {
+    let lower = path.to_lowercase();
+    if lower.ends_with(".json") {
+        serde_json::from_str::<serde_json::Value>(content)
+            .map_err(|error| redact(&format!("Invalid JSON configuration: {error}")))?;
+    } else if lower.ends_with(".yaml") || lower.ends_with(".yml") {
+        serde_yaml::from_str::<serde_yaml::Value>(content)
+            .map_err(|error| redact(&format!("Invalid YAML configuration: {error}")))?;
+    }
+    Ok(())
+}
+
+fn native_config_candidates() -> Vec<String> {
+    let mut candidates = Vec::new();
+    if let Some(home) = native_home() {
+        for name in ["proxy-config.yaml", "proxy-config.yml", "proxy-config.json"] {
+            let path = home.join(".neurolink").join(name);
+            if path.is_file() {
+                candidates.push(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for name in ["neurolink.config.yaml", "neurolink.config.yml", "neurolink.config.json"] {
+            let path = cwd.join(name);
+            if path.is_file() {
+                candidates.push(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    candidates
+}
+
+fn wsl_config_candidates(distro: &str) -> Vec<String> {
+    let script = r#"import glob, os
+paths = []
+for suffix in ('*.yaml','*.yml','*.json'):
+    paths.extend(glob.glob(os.path.expanduser('~/.neurolink/*config*' + suffix)))
+paths += [p for p in ('neurolink.config.yaml','neurolink.config.yml','neurolink.config.json') if os.path.isfile(p)]
+print('\n'.join(p for p in sorted(set(paths)) if os.path.isfile(p)))"#;
+    let mut command = wsl_command(distro, "python3", &["-c", script]);
+    command_output(&mut command)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[tauri::command]
+fn list_config_files(request: ConfigRequest) -> Vec<String> {
+    if let Some(distro) = request.distro.as_deref() {
+        wsl_config_candidates(distro)
+    } else {
+        native_config_candidates()
+    }
+}
+
+#[tauri::command]
+fn read_config(request: ConfigRequest) -> Result<ConfigDocument, String> {
+    let path = request.path.clone().ok_or_else(|| "A configuration path is required".to_string())?;
+    let content = if let Some(distro) = request.distro.as_deref() {
+        let script = r#"import sys, pathlib
+print(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'), end='')"#;
+        let mut command = wsl_command(distro, "python3", &["-c", script, &path]);
+        let output = command.output().map_err(|error| redact(&format!("Unable to read WSL configuration: {error}")))?;
+        if !output.status.success() {
+            return Err(redact(&String::from_utf8_lossy(&output.stderr).to_string()));
+        }
+        String::from_utf8_lossy(&output.stdout).to_string()
+    } else {
+        fs::read_to_string(&path).map_err(|error| redact(&format!("Unable to read configuration: {error}")))?
+    };
+    validate_config_content(&path, &content)?;
+    Ok(ConfigDocument { path, content })
+}
+
+fn write_native_config(path: &str, content: &str) -> Result<Option<String>, String> {
+    validate_config_content(path, content)?;
+    let target = Path::new(path);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|error| redact(&format!("Unable to create configuration directory: {error}")))?;
+    }
+
+    let mut backup = None;
+    if target.exists() {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let backup_path = target.with_extension(format!("{}backup-{}", target.extension().and_then(|v| v.to_str()).map(|v| format!("{v}.")).unwrap_or_default(), timestamp));
+        fs::copy(target, &backup_path).map_err(|error| redact(&format!("Unable to create configuration backup: {error}")))?;
+        backup = Some(backup_path.to_string_lossy().into_owned());
+    }
+
+    let temp_path = target.with_extension(format!("{}.tmp", target.extension().and_then(|v| v.to_str()).unwrap_or("config")));
+    fs::write(&temp_path, content).map_err(|error| redact(&format!("Unable to write configuration: {error}")))?;
+    fs::rename(&temp_path, target).map_err(|error| {
+        let _ = fs::remove_file(&temp_path);
+        redact(&format!("Unable to replace configuration atomically: {error}"))
+    })?;
+    Ok(backup)
+}
+
+#[tauri::command]
+fn write_config(request: ConfigRequest) -> Result<ConfigWriteResult, String> {
+    let path = request.path.clone().ok_or_else(|| "A configuration path is required".to_string())?;
+    let content = request.content.ok_or_else(|| "Configuration content is required".to_string())?;
+    validate_config_content(&path, &content)?;
+
+    let backup_path = if let Some(distro) = request.distro.as_deref() {
+        let script = r#"import sys, pathlib, time, os
+path = pathlib.Path(sys.argv[1])
+content = sys.stdin.read()
+backup = None
+if path.exists():
+    backup = path.with_name(path.name + '.backup-' + str(int(time.time())))
+    backup.write_text(path.read_text(encoding='utf-8'), encoding='utf-8')
+path.parent.mkdir(parents=True, exist_ok=True)
+tmp = path.with_name(path.name + '.tmp')
+tmp.write_text(content, encoding='utf-8')
+os.replace(tmp, path)
+print(str(backup) if backup else '')"#;
+        let mut command = wsl_command(distro, "python3", &["-c", script, &path]);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|error| redact(&format!("Unable to write WSL configuration: {error}")))?;
+        child.stdin.take().ok_or_else(|| "Unable to open WSL configuration input".to_string())?.write_all(content.as_bytes())
+            .map_err(|error| redact(&format!("Unable to send WSL configuration: {error}")))?;
+        let output = child.wait_with_output().map_err(|error| redact(&format!("Unable to finish WSL configuration write: {error}")))?;
+        if !output.status.success() {
+            return Err(redact(&String::from_utf8_lossy(&output.stderr).to_string()));
+        }
+        let backup = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (!backup.is_empty()).then_some(backup)
+    } else {
+        write_native_config(&path, &content)?
+    };
+    Ok(ConfigWriteResult { path, backup_path })
 }
 
 fn redact(text: &str) -> String {
@@ -348,7 +516,10 @@ pub fn run() {
             cancel_cli,
             send_cli_input,
             inspect_environment,
-            manage_neurolink
+            manage_neurolink,
+            list_config_files,
+            read_config,
+            write_config
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -366,7 +537,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_command, build_npm_command, discover_cli, redact, RunRequest};
+    use super::{
+        build_command, build_npm_command, discover_cli, redact, validate_config_content,
+        write_native_config, RunRequest,
+    };
 
     #[test]
     fn redacts_assignments_and_token_shapes() {
@@ -442,5 +616,42 @@ mod tests {
                 "@juspay/neurolink",
             ]
         );
+    }
+
+    #[test]
+    fn rejects_invalid_json_before_config_write() {
+        let error = validate_config_content("/tmp/neuro.json", "{not json").unwrap_err();
+        assert!(error.contains("Invalid JSON configuration"));
+    }
+
+    #[test]
+    fn rejects_invalid_yaml_before_config_write() {
+        let error = validate_config_content("/tmp/neuro.yaml", "accounts: [").unwrap_err();
+        assert!(error.contains("Invalid YAML configuration"));
+    }
+
+    #[test]
+    fn writes_native_config_atomically_and_creates_backup() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!("neurolink-gui-{unique}"));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("proxy-config.yaml");
+        std::fs::write(&path, "accounts:\n  openai:\n").unwrap();
+
+        let backup = write_native_config(
+            &path.to_string_lossy(),
+            "accounts:\n  anthropic:\n    - name: primary\n",
+        )
+        .unwrap();
+
+        assert!(backup.is_some());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "accounts:\n  anthropic:\n    - name: primary\n"
+        );
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }
