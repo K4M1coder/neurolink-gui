@@ -1,6 +1,6 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::io::Write;
@@ -11,7 +11,8 @@ use tauri::{Emitter, State};
 
 struct ProcessState {
     children: Arc<Mutex<HashMap<String, Child>>>,
-    stdin: Arc<Mutex<HashMap<String, ChildStdin>>>,
+    stdin: Arc<Mutex<HashMap<String, Arc<Mutex<ChildStdin>>>>>,
+    cancelled: Arc<Mutex<HashSet<String>>>,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +39,8 @@ struct ConfigRequest {
     path: Option<String>,
     distro: Option<String>,
     content: Option<String>,
+    expected_content: Option<String>,
+    cwd: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -197,18 +200,19 @@ fn validate_config_content(path: &str, content: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn native_config_candidates() -> Vec<String> {
+fn native_config_candidates(cwd: Option<&str>) -> Vec<String> {
     let mut candidates = Vec::new();
     if let Some(home) = native_home() {
-        for name in ["proxy-config.yaml", "proxy-config.yml", "proxy-config.json"] {
+        for name in ["config.json", "proxy-config.yaml", "proxy-config.yml", "proxy-config.json"] {
             let path = home.join(".neurolink").join(name);
             if path.is_file() {
                 candidates.push(path.to_string_lossy().into_owned());
             }
         }
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        for name in ["neurolink.config.yaml", "neurolink.config.yml", "neurolink.config.json"] {
+    let cwd = cwd.map(PathBuf::from).map(Ok).unwrap_or_else(std::env::current_dir);
+    if let Ok(cwd) = cwd {
+        for name in [".env", "neurolink.config.yaml", "neurolink.config.yml", "neurolink.config.json"] {
             let path = cwd.join(name);
             if path.is_file() {
                 candidates.push(path.to_string_lossy().into_owned());
@@ -218,27 +222,33 @@ fn native_config_candidates() -> Vec<String> {
     candidates
 }
 
-fn wsl_config_candidates(distro: &str) -> Vec<String> {
+fn wsl_config_candidates(distro: &str, cwd: Option<&str>) -> Result<Vec<String>, String> {
     let script = r#"import glob, os
 paths = []
 for suffix in ('*.yaml','*.yml','*.json'):
     paths.extend(glob.glob(os.path.expanduser('~/.neurolink/*config*' + suffix)))
-paths += [p for p in ('neurolink.config.yaml','neurolink.config.yml','neurolink.config.json') if os.path.isfile(p)]
+paths += [os.path.abspath(p) for p in ('.env','neurolink.config.yaml','neurolink.config.yml','neurolink.config.json') if os.path.isfile(p)]
 print('\n'.join(p for p in sorted(set(paths)) if os.path.isfile(p)))"#;
-    let mut command = wsl_command(distro, "python3", &["-c", script]);
-    command_output(&mut command)
-        .unwrap_or_default()
+    let mut command = Command::new("wsl.exe");
+    command.arg("-d").arg(distro);
+    if let Some(cwd) = cwd { command.arg("--cd").arg(cwd); }
+    command.arg("--").arg("python3").arg("-c").arg(script);
+    let output = command.output().map_err(|error| format!("Unable to discover WSL configurations: {error}"))?;
+    if !output.status.success() {
+        return Err("WSL configuration discovery failed; check the distribution, directory and python3".to_string());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
         .lines()
         .map(str::to_string)
-        .collect()
+        .collect())
 }
 
 #[tauri::command]
-fn list_config_files(request: ConfigRequest) -> Vec<String> {
+fn list_config_files(request: ConfigRequest) -> Result<Vec<String>, String> {
     if let Some(distro) = request.distro.as_deref() {
-        wsl_config_candidates(distro)
+        wsl_config_candidates(distro, request.cwd.as_deref())
     } else {
-        native_config_candidates()
+        Ok(native_config_candidates(request.cwd.as_deref()))
     }
 }
 
@@ -261,31 +271,45 @@ print(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'), end='')"#;
     Ok(ConfigDocument { path, content })
 }
 
-fn write_native_config(path: &str, content: &str) -> Result<Option<String>, String> {
-    validate_config_content(path, content)?;
-    let target = Path::new(path);
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|error| redact(&format!("Unable to create configuration directory: {error}")))?;
+fn write_native_config_checked(target: &Path, content: &str, expected: &str) -> Result<String, String> {
+    validate_config_content(&target.to_string_lossy(), content)?;
+    let metadata = fs::symlink_metadata(target).map_err(|error| format!("Unable to inspect configuration: {error}"))?;
+    if !metadata.file_type().is_file() {
+        return Err("Configuration must be a regular file, not a symbolic link".to_string());
     }
-
-    let mut backup = None;
-    if target.exists() {
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let backup_path = target.with_extension(format!("{}backup-{}", target.extension().and_then(|v| v.to_str()).map(|v| format!("{v}.")).unwrap_or_default(), timestamp));
-        fs::copy(target, &backup_path).map_err(|error| redact(&format!("Unable to create configuration backup: {error}")))?;
-        backup = Some(backup_path.to_string_lossy().into_owned());
+    let original = fs::read_to_string(target).map_err(|error| format!("Unable to read configuration: {error}"))?;
+    if original != expected {
+        return Err("Configuration changed externally; reload before saving".to_string());
     }
-
-    let temp_path = target.with_extension(format!("{}.tmp", target.extension().and_then(|v| v.to_str()).unwrap_or("config")));
-    fs::write(&temp_path, content).map_err(|error| redact(&format!("Unable to write configuration: {error}")))?;
-    fs::rename(&temp_path, target).map_err(|error| {
+    let suffix = uuid::Uuid::new_v4();
+    let backup_path = target.with_extension(format!("backup-{suffix}"));
+    let temp_path = target.with_extension(format!("temporary-{suffix}"));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut backup = options.open(&backup_path).map_err(|error| format!("Unable to create configuration backup: {error}"))?;
+    backup.write_all(original.as_bytes()).map_err(|error| format!("Unable to write configuration backup: {error}"))?;
+    backup.sync_all().map_err(|error| format!("Unable to sync configuration backup: {error}"))?;
+    let mut temp = options.open(&temp_path).map_err(|error| format!("Unable to create temporary configuration: {error}"))?;
+    let result = (|| {
+        temp.write_all(content.as_bytes()).map_err(|error| format!("Unable to write configuration: {error}"))?;
+        temp.set_permissions(metadata.permissions()).map_err(|error| format!("Unable to preserve configuration permissions: {error}"))?;
+        temp.sync_all().map_err(|error| format!("Unable to sync configuration: {error}"))?;
+        drop(temp);
+        if fs::read_to_string(target).map_err(|error| format!("Unable to recheck configuration: {error}"))? != expected {
+            return Err("Configuration changed externally; reload before saving".to_string());
+        }
+        fs::rename(&temp_path, target).map_err(|error| format!("Unable to replace configuration: {error}"))
+    })();
+    if result.is_err() {
         let _ = fs::remove_file(&temp_path);
-        redact(&format!("Unable to replace configuration atomically: {error}"))
-    })?;
-    Ok(backup)
+    }
+    result?;
+    Ok(backup_path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -294,33 +318,14 @@ fn write_config(request: ConfigRequest) -> Result<ConfigWriteResult, String> {
     let content = request.content.ok_or_else(|| "Configuration content is required".to_string())?;
     validate_config_content(&path, &content)?;
 
-    let backup_path = if let Some(distro) = request.distro.as_deref() {
-        let script = r#"import sys, pathlib, time, os
-path = pathlib.Path(sys.argv[1])
-content = sys.stdin.read()
-backup = None
-if path.exists():
-    backup = path.with_name(path.name + '.backup-' + str(int(time.time())))
-    backup.write_text(path.read_text(encoding='utf-8'), encoding='utf-8')
-path.parent.mkdir(parents=True, exist_ok=True)
-tmp = path.with_name(path.name + '.tmp')
-tmp.write_text(content, encoding='utf-8')
-os.replace(tmp, path)
-print(str(backup) if backup else '')"#;
-        let mut command = wsl_command(distro, "python3", &["-c", script, &path]);
-        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(|error| redact(&format!("Unable to write WSL configuration: {error}")))?;
-        child.stdin.take().ok_or_else(|| "Unable to open WSL configuration input".to_string())?.write_all(content.as_bytes())
-            .map_err(|error| redact(&format!("Unable to send WSL configuration: {error}")))?;
-        let output = child.wait_with_output().map_err(|error| redact(&format!("Unable to finish WSL configuration write: {error}")))?;
-        if !output.status.success() {
-            return Err(redact(&String::from_utf8_lossy(&output.stderr).to_string()));
-        }
-        let backup = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        (!backup.is_empty()).then_some(backup)
-    } else {
-        write_native_config(&path, &content)?
-    };
+    if request.distro.is_some() {
+        return Err("WSL configuration writes are unavailable until safe conflict handling is supported".to_string());
+    }
+    if cfg!(windows) {
+        return Err("Windows configuration writes are unavailable until ACL preservation is supported".to_string());
+    }
+    let expected = request.expected_content.ok_or_else(|| "Load the configuration before saving".to_string())?;
+    let backup_path = Some(write_native_config_checked(Path::new(&path), &content, &expected)?);
     Ok(ConfigWriteResult { path, backup_path })
 }
 
@@ -340,7 +345,7 @@ fn redact(text: &str) -> String {
 
 fn build_command(request: &RunRequest) -> (String, Command) {
     let executable = request.executable.clone().unwrap_or_else(|| {
-        if cfg!(windows) {
+        if cfg!(windows) && request.distro.is_none() {
             "neurolink.cmd".to_string()
         } else {
             "neurolink".to_string()
@@ -372,39 +377,14 @@ fn build_command(request: &RunRequest) -> (String, Command) {
 
 #[tauri::command]
 fn discover_cli(request: RunRequest) -> Result<String, String> {
-    let executable = request
-        .executable
-        .clone()
-        .unwrap_or_else(|| {
-            if cfg!(windows) {
-                "neurolink.cmd".to_string()
-            } else {
-                "neurolink".to_string()
-            }
-        });
-    let mut args = request.args;
+    let mut args = request.args.clone();
     if args.is_empty() {
         args.push("--help".to_string());
     } else if args.last().map(String::as_str) != Some("--help") {
         args.push("--help".to_string());
     }
-    let mut command = if let Some(distro) = &request.distro {
-        let mut wsl = Command::new("wsl.exe");
-        wsl.arg("-d").arg(distro);
-        if let Some(cwd) = &request.cwd {
-            wsl.arg("--cd").arg(cwd);
-        }
-        wsl.arg("--").arg(&executable);
-        wsl.args(args);
-        wsl
-    } else {
-        let mut native = Command::new(executable.clone());
-        if let Some(cwd) = &request.cwd {
-            native.current_dir(cwd);
-        }
-        native.args(args);
-        native
-    };
+    let help_request = RunRequest { args, ..request };
+    let (executable, mut command) = build_command(&help_request);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let output = command.output().map_err(|error| {
         format!("Unable to start NeuroLink executable '{}': {error}", executable)
@@ -423,9 +403,88 @@ fn discover_cli(request: RunRequest) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn run_cli(app: tauri::AppHandle, state: State<'_, ProcessState>, request: RunRequest) -> Result<String, String> {
-    let session_id = uuid::Uuid::new_v4().to_string();
+fn discover_providers(request: RunRequest) -> Result<String, String> {
+    let request = RunRequest { args: vec!["setup".into(), "--list".into()], ..request };
     let (_, mut command) = build_command(&request);
+    let output = command.output().map_err(|error| format!("Unable to start provider discovery: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("Provider discovery failed with exit status {}", output.status));
+    }
+    String::from_utf8(output.stdout).map_err(|_| "Provider discovery returned invalid UTF-8".to_string())
+}
+
+#[tauri::command]
+fn discover_models(request: RunRequest) -> Result<String, String> {
+    let request = RunRequest { args: vec!["models".into(), "list".into(), "--format".into(), "json".into()], ..request };
+    let (_, mut command) = build_command(&request);
+    let output = command.output().map_err(|error| format!("Unable to start model discovery: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("Model discovery failed with exit status {}", output.status));
+    }
+    String::from_utf8(output.stdout).map_err(|_| "Model discovery returned invalid UTF-8".to_string())
+}
+
+#[tauri::command]
+fn discover_accounts(request: RunRequest) -> Result<String, String> {
+    let request = RunRequest { args: vec!["auth".into(), "list".into(), "--format".into(), "json".into()], ..request };
+    let (_, mut command) = build_command(&request);
+    let output = command.output().map_err(|error| format!("Unable to start account discovery: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("Account discovery failed with exit status {}", output.status));
+    }
+    let entries: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout)
+        .map_err(|_| "Unrecognized account list from NeuroLink".to_string())?;
+    let mut accounts = Vec::new();
+    for entry in entries {
+        let key = entry.get("key").and_then(|v| v.as_str()).ok_or("Unrecognized account entry")?;
+        let provider = entry.get("provider").and_then(|v| v.as_str()).ok_or("Unrecognized account entry")?;
+        let status = entry.get("tokenStatus").and_then(|v| v.as_str()).ok_or("Unrecognized account entry")?;
+        let label = match entry.get("label") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(value) => Some(value.as_str().ok_or("Unrecognized account entry")?),
+        };
+        accounts.push(serde_json::json!({"key": key, "provider": provider, "label": label, "tokenStatus": status}));
+    }
+    serde_json::to_string(&accounts).map_err(|_| "Unable to serialize account list".to_string())
+}
+
+#[tauri::command]
+async fn run_cli(app: tauri::AppHandle, state: State<'_, ProcessState>, request: RunRequest, session_id: String) -> Result<serde_json::Value, String> {
+    uuid::Uuid::parse_str(&session_id).map_err(|_| "Invalid process session ID".to_string())?;
+    let (_, mut command) = build_command(&request);
+    let event_name = format!("neurolink-output-{session_id}");
+    let mut result = start_cli_with_result(
+        &state,
+        &mut command,
+        session_id,
+        move |stream, text| {
+            app.emit(&event_name, serde_json::json!({"stream":stream,"text":text}))
+                .map_err(|error| error.to_string())
+        },
+    )?;
+    result.recv().await.ok_or_else(|| "Process completion unavailable".to_string())
+}
+
+fn start_cli_with_result(
+    state: &ProcessState,
+    command: &mut Command,
+    session_id: String,
+    on_output: impl Fn(&str, &str) -> Result<(), String> + Send + Sync + 'static,
+) -> Result<tauri::async_runtime::Receiver<serde_json::Value>, String> {
+    let (sender, receiver) = tauri::async_runtime::channel(1);
+    start_cli_process(state, command, session_id, on_output, move |result| {
+        let _ = sender.blocking_send(result);
+    })?;
+    Ok(receiver)
+}
+
+fn start_cli_process(
+    state: &ProcessState,
+    command: &mut Command,
+    session_id: String,
+    on_output: impl Fn(&str, &str) -> Result<(), String> + Send + Sync + 'static,
+    on_finished: impl FnOnce(serde_json::Value) + Send + 'static,
+) -> Result<(), String> {
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -439,46 +498,111 @@ fn run_cli(app: tauri::AppHandle, state: State<'_, ProcessState>, request: RunRe
     let stdin = child.stdin.take();
     state.children.lock().unwrap().insert(session_id.clone(), child);
     if let Some(stdin) = stdin {
-        state.stdin.lock().unwrap().insert(session_id.clone(), stdin);
+        state.stdin.lock().unwrap().insert(session_id.clone(), Arc::new(Mutex::new(stdin)));
     }
 
-    let event_name = format!("neurolink-output-{session_id}");
-    let finished_name = format!("neurolink-finished-{session_id}");
     let children = state.children.clone();
     let stdin = state.stdin.clone();
-    let id = session_id.clone();
+    let cancelled = state.cancelled.clone();
+    let id = session_id;
+    let on_output = Arc::new(on_output);
     std::thread::spawn(move || {
-        if let Some(stdout) = stdout {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                let _ = app.emit(&event_name, serde_json::json!({"stream":"stdout","text":redact(&line)}));
+        let output = on_output.clone();
+        let stdout_thread = std::thread::spawn(move || {
+            if let Some(stdout) = stdout {
+                read_cli_stream(BufReader::new(stdout), "stdout", &*output)
+            } else {
+                Err("Process stdout unavailable".to_string())
             }
-        }
-        if let Some(stderr) = stderr {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines().map_while(Result::ok) {
-                let _ = app.emit(&event_name, serde_json::json!({"stream":"stderr","text":redact(&line)}));
+        });
+        let stderr_thread = std::thread::spawn(move || {
+            if let Some(stderr) = stderr {
+                read_cli_stream(BufReader::new(stderr), "stderr", &*on_output)
+            } else {
+                Err("Process stderr unavailable".to_string())
             }
-        }
-        let status = children
-            .lock()
-            .unwrap()
-            .get_mut(&id)
-            .and_then(|child| child.wait().ok());
+        });
+        let status = loop {
+            let result = children.lock().unwrap().get_mut(&id).map(|child| child.try_wait());
+            match result {
+                Some(Ok(Some(status))) => break Ok(status.code()),
+                Some(Ok(None)) => std::thread::sleep(std::time::Duration::from_millis(25)),
+                Some(Err(error)) => break Err(format!("Unable to wait for process: {error}")),
+                None => break Err("Process state disappeared".to_string()),
+            }
+        };
+        let output_errors: Vec<String> = [("stdout", stdout_thread.join()), ("stderr", stderr_thread.join())]
+            .into_iter()
+            .filter_map(|(stream, result)| match result {
+                Ok(Ok(())) => None,
+                Ok(Err(message)) => Some(message),
+                Err(_) => Some(format!("Process {stream} reader failed")),
+            })
+            .collect();
         children.lock().unwrap().remove(&id);
         stdin.lock().unwrap().remove(&id);
-        let _ = app.emit(&finished_name, status.map(|value| value.code()).unwrap_or(None));
+        let was_cancelled = cancelled.lock().unwrap().remove(&id);
+        let (exit_code, mut errors) = match status {
+            Ok(code) => (code, Vec::new()),
+            Err(message) => (None, vec![message]),
+        };
+        errors.extend(output_errors);
+        let error = if errors.is_empty() { None } else { Some(redact(&errors.join("; "))) };
+        on_finished(serde_json::json!({
+            "cancelled": was_cancelled,
+            "exitCode": exit_code,
+            "error": error,
+        }));
     });
 
-    Ok(session_id)
+    Ok(())
+}
+
+fn read_cli_stream(
+    mut reader: impl BufRead,
+    stream: &str,
+    output: &impl Fn(&str, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut buffer = Vec::new();
+    let mut failure = None;
+    loop {
+        buffer.clear();
+        match reader.read_until(b'\n', &mut buffer) {
+            Ok(0) => break,
+            Ok(_) => {
+                if buffer.last() == Some(&b'\n') {
+                    buffer.pop();
+                    if buffer.last() == Some(&b'\r') { buffer.pop(); }
+                }
+                match std::str::from_utf8(&buffer) {
+                    Ok(line) => {
+                        if let Err(error) = output(stream, &redact(line)) {
+                            failure.get_or_insert_with(|| format!("Unable to emit process {stream}: {}", redact(&error)));
+                        }
+                    }
+                    Err(_) => { failure.get_or_insert_with(|| format!("Process {stream} returned invalid UTF-8")); }
+                }
+            }
+            Err(error) => {
+                failure.get_or_insert_with(|| format!("Unable to read process {stream}: {}", redact(&error.to_string())));
+                break;
+            }
+        }
+    }
+    failure.map_or(Ok(()), Err)
 }
 
 #[tauri::command]
 fn cancel_cli(state: State<'_, ProcessState>, session_id: String) -> Result<bool, String> {
+    cancel_cli_process(&state, &session_id)
+}
+
+fn cancel_cli_process(state: &ProcessState, session_id: &str) -> Result<bool, String> {
     let mut children = state.children.lock().map_err(|_| "Process state unavailable")?;
-    if let Some(child) = children.get_mut(&session_id) {
+    if let Some(child) = children.get_mut(session_id) {
         child.kill().map_err(|error| format!("Unable to cancel process: {error}"))?;
-        state.stdin.lock().unwrap().remove(&session_id);
+        state.cancelled.lock().map_err(|_| "Process state unavailable")?.insert(session_id.to_string());
+        state.stdin.lock().unwrap().remove(session_id);
         Ok(true)
     } else {
         Ok(false)
@@ -486,15 +610,27 @@ fn cancel_cli(state: State<'_, ProcessState>, session_id: String) -> Result<bool
 }
 
 #[tauri::command]
-fn send_cli_input(
+async fn send_cli_input(
     state: State<'_, ProcessState>,
     session_id: String,
     input: String,
 ) -> Result<bool, String> {
-    let mut stdin = state.stdin.lock().map_err(|_| "Process input unavailable")?;
-    let process_stdin = stdin
-        .get_mut(&session_id)
+    let stdin = state.stdin.clone();
+    tauri::async_runtime::spawn_blocking(move || send_cli_input_to(&stdin, &session_id, &input))
+        .await
+        .map_err(|_| "Process input worker failed".to_string())?
+}
+
+fn send_cli_input_to<W: Write>(
+    stdin: &Mutex<HashMap<String, Arc<Mutex<W>>>>,
+    session_id: &str,
+    input: &str,
+) -> Result<bool, String> {
+    let process_stdin = stdin.lock().map_err(|_| "Process input unavailable")?
+        .get(session_id)
+        .cloned()
         .ok_or_else(|| "No active process input".to_string())?;
+    let mut process_stdin = process_stdin.try_lock().map_err(|_| "Process input is busy or unavailable")?;
     writeln!(process_stdin, "{input}")
         .map_err(|error| redact(&format!("Unable to send process input: {error}")))?;
     process_stdin
@@ -509,9 +645,13 @@ pub fn run() {
         .manage(ProcessState {
             children: Arc::new(Mutex::new(HashMap::new())),
             stdin: Arc::new(Mutex::new(HashMap::new())),
+            cancelled: Arc::new(Mutex::new(HashSet::new())),
         })
         .invoke_handler(tauri::generate_handler![
             discover_cli,
+            discover_providers,
+            discover_models,
+            discover_accounts,
             run_cli,
             cancel_cli,
             send_cli_input,
@@ -538,9 +678,412 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_command, build_npm_command, discover_cli, redact, validate_config_content,
-        write_native_config, RunRequest,
+        build_command, build_npm_command, cancel_cli_process, discover_cli, redact,
+        read_cli_stream, send_cli_input_to, start_cli_process, start_cli_with_result, validate_config_content, write_native_config_checked, ProcessState,
+        RunRequest,
     };
+    use std::collections::{HashMap, HashSet};
+    use std::io::Write;
+    use std::process::Command;
+    use std::sync::{mpsc, Arc, Barrier, Mutex};
+    use std::time::Duration;
+
+    enum ProcessEvent {
+        Output(String, String),
+        Finished(serde_json::Value),
+    }
+
+    // The test executable doubles as an isolated, cross-platform fake CLI.
+    #[test]
+    fn process_fixture() {
+        let Ok(mode) = std::env::var("NEUROLINK_TEST_PROCESS_MODE") else {
+            return;
+        };
+        match mode.as_str() {
+            "immediate" => {
+                writeln!(std::io::stdout(), "\nIMMEDIATE_STDOUT").unwrap();
+                writeln!(std::io::stderr(), "IMMEDIATE_STDERR").unwrap();
+            }
+            "large" => {
+                let barrier = Arc::new(Barrier::new(2));
+                let writers: Vec<_> = ["stdout", "stderr"].into_iter().map(|stream| {
+                    let barrier = barrier.clone();
+                    std::thread::spawn(move || {
+                        let mut output: Box<dyn Write> = if stream == "stdout" {
+                            Box::new(std::io::stdout())
+                        } else {
+                            Box::new(std::io::stderr())
+                        };
+                        writeln!(output).unwrap();
+                        barrier.wait();
+                        for index in 0..32 {
+                            writeln!(output, "{stream}:{index}:{}", "x".repeat(4096)).unwrap();
+                        }
+                        output.flush().unwrap();
+                    })
+                }).collect();
+                for writer in writers { writer.join().unwrap(); }
+            }
+            "failure" => {
+                writeln!(std::io::stderr(), "SYNTHETIC_FAILURE").unwrap();
+                std::process::exit(7);
+            }
+            "invalid-utf8" => {
+                std::io::stdout().write_all(&[0xff, b'\n']).unwrap();
+            }
+            "cancel" => {
+                writeln!(std::io::stdout(), "\nSYNTHETIC_READY").unwrap();
+                std::io::stdout().flush().unwrap();
+                std::thread::sleep(Duration::from_secs(30));
+            }
+            "tree-parent" => {
+                let _descendant = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "tests::process_fixture", "--nocapture"])
+                    .env("NEUROLINK_TEST_PROCESS_MODE", "tree-descendant")
+                    .spawn().unwrap();
+                writeln!(std::io::stdout(), "\nTREE_PARENT_READY").unwrap();
+                std::io::stdout().flush().unwrap();
+                std::thread::sleep(Duration::from_secs(4));
+            }
+            "tree-descendant" => {
+                writeln!(std::io::stdout(), "\nTREE_DESCENDANT_READY").unwrap();
+                std::io::stdout().flush().unwrap();
+                std::thread::sleep(Duration::from_secs(3));
+                std::fs::write("descendant-survived", b"synthetic").unwrap();
+            }
+            "tree-sentinel" => std::thread::sleep(Duration::from_secs(4)),
+            _ => panic!("Unknown synthetic process mode"),
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "known limitation: Windows descendants are not terminated on cancellation"]
+    fn cancellation_closes_descendant_pipes_without_touching_unrelated_process() {
+        let directory = std::env::temp_dir().join(format!("neurolink-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let mut sentinel_command = Command::new(std::env::current_exe().unwrap());
+        sentinel_command.args(["--exact", "tests::process_fixture", "--nocapture"])
+            .env("NEUROLINK_TEST_PROCESS_MODE", "tree-sentinel")
+            .current_dir(&directory)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        for key in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
+            sentinel_command.env(key, &directory);
+        }
+        let mut sentinel = sentinel_command.spawn().unwrap();
+        let state = ProcessState {
+            children: Arc::new(Mutex::new(HashMap::new())),
+            stdin: Arc::new(Mutex::new(HashMap::new())),
+            cancelled: Arc::new(Mutex::new(HashSet::new())),
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        let (sender, receiver) = mpsc::channel();
+        let output_sender = sender.clone();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "tests::process_fixture", "--nocapture"])
+            .env("NEUROLINK_TEST_PROCESS_MODE", "tree-parent")
+            .current_dir(&directory);
+        for key in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
+            command.env(key, &directory);
+        }
+        start_cli_process(&state, &mut command, id.clone(),
+            move |stream, text| output_sender.send(ProcessEvent::Output(stream.into(), text.into())).map_err(|error| error.to_string()),
+            move |result| { let _ = sender.send(ProcessEvent::Finished(result)); },
+        ).unwrap();
+        let mut parent_ready = false;
+        let mut descendant_ready = false;
+        while !parent_ready || !descendant_ready {
+            match receiver.recv_timeout(Duration::from_secs(3)).unwrap() {
+                ProcessEvent::Output(_, text) if text == "TREE_PARENT_READY" => parent_ready = true,
+                ProcessEvent::Output(_, text) if text == "TREE_DESCENDANT_READY" => descendant_ready = true,
+                ProcessEvent::Output(_, _) => {}
+                ProcessEvent::Finished(_) => panic!("tree exited before readiness"),
+            }
+        }
+        assert!(cancel_cli_process(&state, &id).unwrap());
+        let unrelated_alive = sentinel.try_wait().unwrap().is_none();
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let mut timely = false;
+        let mut finished = false;
+        while !finished {
+            match receiver.recv_timeout(Duration::from_secs(8)).unwrap() {
+                ProcessEvent::Output(_, _) => {}
+                ProcessEvent::Finished(_) => {
+                    timely = std::time::Instant::now() < deadline;
+                    finished = true;
+                }
+            }
+        }
+        assert!(sentinel.wait().unwrap().success());
+        let descendant_survived = directory.join("descendant-survived").exists();
+        if descendant_survived {
+            std::fs::remove_file(directory.join("descendant-survived")).unwrap();
+        }
+        std::fs::remove_dir(&directory).unwrap();
+        assert!(unrelated_alive, "unrelated synthetic process was terminated");
+        assert!(timely && !descendant_survived,
+            "cancellation incomplete: timely completion={timely}, descendant survived={descendant_survived}");
+    }
+
+    fn start_fixture(mode: &str) -> (ProcessState, String, mpsc::Receiver<ProcessEvent>) {
+        let state = ProcessState {
+            children: Arc::new(Mutex::new(HashMap::new())),
+            stdin: Arc::new(Mutex::new(HashMap::new())),
+            cancelled: Arc::new(Mutex::new(HashSet::new())),
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        let (sender, receiver) = mpsc::channel();
+        let output_sender = sender.clone();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "tests::process_fixture", "--nocapture"])
+            .env("NEUROLINK_TEST_PROCESS_MODE", mode);
+        start_cli_process(
+            &state,
+            &mut command,
+            id.clone(),
+            move |stream, text| {
+                output_sender.send(ProcessEvent::Output(stream.into(), text.into())).map_err(|error| error.to_string())
+            },
+            move |result| { sender.send(ProcessEvent::Finished(result)).unwrap(); },
+        ).unwrap();
+        (state, id, receiver)
+    }
+
+    fn collect_process(receiver: &mpsc::Receiver<ProcessEvent>) -> (Vec<(String, String)>, serde_json::Value) {
+        let mut output = Vec::new();
+        loop {
+            match receiver.recv_timeout(Duration::from_secs(60)).expect("synthetic process timed out") {
+                ProcessEvent::Output(stream, text) => output.push((stream, text)),
+                ProcessEvent::Finished(result) => return (output, result),
+            }
+        }
+    }
+
+    #[test]
+    fn stream_read_failure_is_reported() {
+        struct BrokenReader;
+        impl std::io::Read for BrokenReader {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("synthetic read failure"))
+            }
+        }
+        let result = read_cli_stream(std::io::BufReader::new(BrokenReader), "stdout", &|_, _| Ok(()));
+        assert!(result.unwrap_err().contains("stdout"));
+    }
+
+    #[test]
+    fn stream_emission_failure_is_reported_without_stopping_drain() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let result = read_cli_stream(std::io::BufReader::new("one\ntwo\n".as_bytes()), "stderr", &|_, _| {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                Err("synthetic emission failure".to_string())
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.unwrap_err().contains("stderr"));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn blocked_input_does_not_lock_other_sessions_or_registry_cleanup() {
+        struct TestWriter {
+            started: Option<mpsc::Sender<()>>,
+            release: Option<mpsc::Receiver<()>>,
+        }
+        impl Write for TestWriter {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                if let Some(started) = self.started.take() { started.send(()).unwrap(); }
+                if let Some(release) = self.release.take() { release.recv().unwrap(); }
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let registry = Arc::new(Mutex::new(HashMap::from([
+            ("blocked".to_string(), Arc::new(Mutex::new(TestWriter { started: Some(started_tx), release: Some(release_rx) }))),
+            ("other".to_string(), Arc::new(Mutex::new(TestWriter { started: None, release: None }))),
+        ])));
+        let blocked_registry = registry.clone();
+        let blocked = std::thread::spawn(move || send_cli_input_to(&blocked_registry, "blocked", "synthetic input"));
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (other_tx, other_rx) = mpsc::channel();
+        let other_registry = registry.clone();
+        let other = std::thread::spawn(move || {
+            let result = send_cli_input_to(&other_registry, "other", "other input");
+            let busy = send_cli_input_to(&other_registry, "blocked", "second input");
+            let removed = other_registry.lock().unwrap().remove("blocked").is_some();
+            other_tx.send((result, busy, removed)).unwrap();
+        });
+        let independent = other_rx.recv_timeout(Duration::from_secs(2));
+        release_tx.send(()).unwrap();
+        blocked.join().unwrap().unwrap();
+        other.join().unwrap();
+        let (result, busy, removed) = independent.expect("blocked input held the global registry lock");
+        assert!(result.unwrap());
+        assert!(busy.unwrap_err().contains("busy"));
+        assert!(removed);
+    }
+
+    #[test]
+    fn process_immediate_output_precedes_completion() {
+        let (_state, _id, receiver) = start_fixture("immediate");
+        let (output, result) = collect_process(&receiver);
+        assert!(output.contains(&("stdout".into(), "IMMEDIATE_STDOUT".into())));
+        assert!(output.contains(&("stderr".into(), "IMMEDIATE_STDERR".into())));
+        assert_eq!(result, serde_json::json!({"cancelled":false,"exitCode":0,"error":null}));
+    }
+
+    #[test]
+    fn process_drains_large_simultaneous_streams() {
+        let (_state, _id, receiver) = start_fixture("large");
+        let (output, result) = collect_process(&receiver);
+        for stream in ["stdout", "stderr"] {
+            let actual: Vec<_> = output.iter().filter(|(source, text)| source == stream && text.starts_with(&format!("{stream}:"))).map(|(_, text)| text.clone()).collect();
+            let expected: Vec<_> = (0..32).map(|index| format!("{stream}:{index}:{}", "x".repeat(4096))).collect();
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(result, serde_json::json!({"cancelled":false,"exitCode":0,"error":null}));
+    }
+
+    #[test]
+    fn process_reports_nonzero_exit() {
+        let (_state, _id, receiver) = start_fixture("failure");
+        let (output, result) = collect_process(&receiver);
+        assert!(output.contains(&("stderr".into(), "SYNTHETIC_FAILURE".into())));
+        assert_eq!(result, serde_json::json!({"cancelled":false,"exitCode":7,"error":null}));
+    }
+
+    #[test]
+    fn process_reports_invalid_output_instead_of_success() {
+        let (_state, _id, receiver) = start_fixture("invalid-utf8");
+        let (_, result) = collect_process(&receiver);
+        assert_eq!(result["exitCode"], 0);
+        assert!(result["error"].as_str().unwrap().contains("stdout"));
+    }
+
+    #[test]
+    fn process_reports_output_delivery_failure() {
+        let state = ProcessState {
+            children: Arc::new(Mutex::new(HashMap::new())),
+            stdin: Arc::new(Mutex::new(HashMap::new())),
+            cancelled: Arc::new(Mutex::new(HashSet::new())),
+        };
+        let (sender, receiver) = mpsc::channel();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "tests::process_fixture", "--nocapture"])
+            .env("NEUROLINK_TEST_PROCESS_MODE", "immediate");
+        start_cli_process(
+            &state,
+            &mut command,
+            uuid::Uuid::new_v4().to_string(),
+            |_, _| Err("synthetic delivery error".into()),
+            move |result| { sender.send(result).unwrap(); },
+        ).unwrap();
+        let result = receiver.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert_eq!(result["exitCode"], 0);
+        assert!(result["error"].as_str().unwrap().contains("emit process"));
+    }
+
+    #[test]
+    fn completion_response_is_available_without_a_finished_event() {
+        let state = ProcessState {
+            children: Arc::new(Mutex::new(HashMap::new())),
+            stdin: Arc::new(Mutex::new(HashMap::new())),
+            cancelled: Arc::new(Mutex::new(HashSet::new())),
+        };
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let captured = output.clone();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "tests::process_fixture", "--nocapture"])
+            .env("NEUROLINK_TEST_PROCESS_MODE", "immediate");
+        let mut receiver = start_cli_with_result(
+            &state, &mut command, uuid::Uuid::new_v4().to_string(),
+            move |stream, text| {
+                captured.lock().unwrap().push((stream.to_string(), text.to_string()));
+                Ok(())
+            },
+        ).unwrap();
+        assert_eq!(receiver.blocking_recv().unwrap(), serde_json::json!({"cancelled":false,"exitCode":0,"error":null}));
+        let output = output.lock().unwrap();
+        assert!(output.contains(&("stdout".into(), "IMMEDIATE_STDOUT".into())));
+        assert!(output.contains(&("stderr".into(), "IMMEDIATE_STDERR".into())));
+        assert!(state.children.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn completion_response_preserves_delivery_errors() {
+        let state = ProcessState {
+            children: Arc::new(Mutex::new(HashMap::new())),
+            stdin: Arc::new(Mutex::new(HashMap::new())),
+            cancelled: Arc::new(Mutex::new(HashSet::new())),
+        };
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "tests::process_fixture", "--nocapture"])
+            .env("NEUROLINK_TEST_PROCESS_MODE", "immediate");
+        let mut receiver = start_cli_with_result(
+            &state, &mut command, uuid::Uuid::new_v4().to_string(),
+            |_, _| Err("synthetic delivery error".into()),
+        ).unwrap();
+        let result = receiver.blocking_recv().unwrap();
+        assert_eq!(result["exitCode"], 0);
+        assert!(result["error"].as_str().unwrap().contains("emit process"));
+    }
+
+    #[test]
+    fn completion_response_preserves_nonzero_exit_and_cancellation() {
+        let state = ProcessState {
+            children: Arc::new(Mutex::new(HashMap::new())),
+            stdin: Arc::new(Mutex::new(HashMap::new())),
+            cancelled: Arc::new(Mutex::new(HashSet::new())),
+        };
+        let mut failure = Command::new(std::env::current_exe().unwrap());
+        failure.args(["--exact", "tests::process_fixture", "--nocapture"])
+            .env("NEUROLINK_TEST_PROCESS_MODE", "failure");
+        let mut receiver = start_cli_with_result(
+            &state, &mut failure, uuid::Uuid::new_v4().to_string(), |_, _| Ok(()),
+        ).unwrap();
+        assert_eq!(receiver.blocking_recv().unwrap(), serde_json::json!({"cancelled":false,"exitCode":7,"error":null}));
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let (ready_sender, ready_receiver) = mpsc::channel();
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "tests::process_fixture", "--nocapture"])
+            .env("NEUROLINK_TEST_PROCESS_MODE", "cancel");
+        let mut receiver = start_cli_with_result(&state, &mut child, id.clone(), move |_, text| {
+            if text == "SYNTHETIC_READY" { let _ = ready_sender.send(()); }
+            Ok(())
+        }).unwrap();
+        ready_receiver.recv_timeout(Duration::from_secs(15)).expect("child did not become ready");
+        assert!(cancel_cli_process(&state, &id).unwrap());
+        let result = receiver.blocking_recv().unwrap();
+        assert_eq!(result["cancelled"], true);
+        assert_ne!(result["exitCode"], 0);
+        assert_eq!(result["error"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn process_cancellation_stops_child_and_cleans_state() {
+        let (state, id, receiver) = start_fixture("cancel");
+        loop {
+            match receiver.recv_timeout(Duration::from_secs(15)).expect("child did not become ready") {
+                ProcessEvent::Output(stream, text) if stream == "stdout" && text == "SYNTHETIC_READY" => break,
+                ProcessEvent::Output(_, _) => {},
+                ProcessEvent::Finished(_) => panic!("child exited before cancellation"),
+            }
+        }
+        assert!(cancel_cli_process(&state, &id).unwrap());
+        let (_, result) = collect_process(&receiver);
+        assert_eq!(result["cancelled"], true);
+        assert_ne!(result["exitCode"], 0);
+        assert_eq!(result["error"], serde_json::Value::Null);
+        assert!(!state.children.lock().unwrap().contains_key(&id));
+        assert!(!state.stdin.lock().unwrap().contains_key(&id));
+        assert!(!state.cancelled.lock().unwrap().contains(&id));
+        assert!(!cancel_cli_process(&state, &id).unwrap());
+    }
 
     #[test]
     fn redacts_assignments_and_token_shapes() {
@@ -579,6 +1122,20 @@ mod tests {
                 "Hello world",
             ]
         );
+    }
+
+    #[test]
+    fn uses_linux_executable_by_default_for_wsl() {
+        let request = RunRequest {
+            executable: None,
+            args: vec!["--version".to_string()],
+            cwd: None,
+            distro: Some("Ubuntu".to_string()),
+        };
+        let (_, command) = build_command(&request);
+        let args: Vec<String> = command.get_args()
+            .map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, vec!["-d", "Ubuntu", "--", "neurolink", "--version"]);
     }
 
     #[test]
@@ -631,6 +1188,51 @@ mod tests {
     }
 
     #[test]
+    fn refuses_wsl_config_writes_without_touching_native_files() {
+        let directory = std::env::temp_dir().join(format!("neurolink-gui-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("config.json");
+        let original = "{\"synthetic_secret\":\"original\"}";
+        std::fs::write(&path, original).unwrap();
+
+        let result = super::write_config(super::ConfigRequest {
+            path: Some(path.to_string_lossy().into_owned()),
+            distro: Some("synthetic-test-distribution".to_string()),
+            content: Some("{\"synthetic_secret\":\"replacement\"}".to_string()),
+            expected_content: Some(original.to_string()),
+            cwd: None,
+        });
+
+        assert!(result.err().unwrap().contains("WSL configuration writes are unavailable"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn refuses_windows_config_writes_without_creating_secret_backups() {
+        let directory = std::env::temp_dir().join(format!("neurolink-gui-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("config.json");
+        let original = "{\"synthetic_secret\":\"original\"}";
+        std::fs::write(&path, original).unwrap();
+
+        let result = super::write_config(super::ConfigRequest {
+            path: Some(path.to_string_lossy().into_owned()),
+            distro: None,
+            content: Some("{\"synthetic_secret\":\"replacement\"}".to_string()),
+            expected_content: Some(original.to_string()),
+            cwd: None,
+        });
+
+        assert!(result.err().unwrap().contains("Windows configuration writes are unavailable"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn writes_native_config_atomically_and_creates_backup() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -641,17 +1243,35 @@ mod tests {
         let path = directory.join("proxy-config.yaml");
         std::fs::write(&path, "accounts:\n  openai:\n").unwrap();
 
-        let backup = write_native_config(
-            &path.to_string_lossy(),
+        let backup = write_native_config_checked(
+            &path,
             "accounts:\n  anthropic:\n    - name: primary\n",
+            "accounts:\n  openai:\n",
         )
         .unwrap();
 
-        assert!(backup.is_some());
+        assert!(std::path::Path::new(&backup).is_file());
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "accounts:\n  anthropic:\n    - name: primary\n"
         );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn refuses_external_changes_and_preserves_unique_backups() {
+        let directory = std::env::temp_dir().join(format!("neurolink-gui-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.json");
+        std::fs::write(&path, "{\"version\":1}").unwrap();
+
+        assert!(super::write_native_config_checked(&path, "{\"version\":2}", "{\"version\":0}").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"version\":1}");
+        let first = super::write_native_config_checked(&path, "{\"version\":2}", "{\"version\":1}").unwrap();
+        let second = super::write_native_config_checked(&path, "{\"version\":3}", "{\"version\":2}").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read_to_string(first).unwrap(), "{\"version\":1}");
+        assert_eq!(std::fs::read_to_string(second).unwrap(), "{\"version\":2}");
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

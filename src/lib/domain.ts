@@ -60,7 +60,7 @@ export interface ActivityLog {
 }
 
 export const INVENTORY_STORAGE_KEY = 'neurolink.inventory.v1'
-export const LOG_STORAGE_KEY = 'neurolink.activity-log.v1'
+export const LOG_STORAGE_KEY = 'neurolink.activity-log.v2'
 
 export function defaultInventory(): InventoryState {
   return {

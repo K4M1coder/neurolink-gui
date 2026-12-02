@@ -16,11 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Local environment inspection and NeuroLink npm install/update/uninstall management.
 - Dedicated Configuration, Providers, Authentication, Models, and Execute surfaces.
 - Interactive stdin bridge for CLI setup and authentication prompts.
-- Typed inventory tables and CRUD for users/accounts, key references,
-  providers, connections, and models.
-- Direct NeuroLink configuration discovery, editing, validation, backup,
-  import/export, and atomic save.
-- Persistent, searchable, redacted activity logs.
+- Local-only inventory notes for accounts, key references, providers,
+  connections, and models; these do not configure NeuroLink.
+- Direct NeuroLink configuration discovery and advanced text editing.
+- Persistent, searchable activity logs.
+- Provider, model and account discovery from the selected NeuroLink runtime.
+- Confirmed removal of discovered NeuroLink accounts through the selected
+  runtime; local notes remain separate.
+- Import an existing Codex login into the selected runtime's account pool.
+- Enable or disable an individual discovered account in the proxy pool after
+  confirmation; the account's credentials are retained.
 - CycloneDX SBOMs for JavaScript and Rust dependencies in application builds
   and Tauri packages; Syft 1.34.1 is required.
 
@@ -30,12 +35,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Discover the selectable command list from the installed NeuroLink top-level help.
 - Apply working directories and explicit distributions consistently to WSL discovery and execution.
 - Expand secret-shaped output redaction for bearer tokens and JWT values.
+- Keep newly recorded activity logs free of raw CLI arguments and use a new
+  log store so earlier entries are not silently re-exported.
+- Export activity logs with generic messages and validated metadata so
+  historical free-text messages are not exported.
 
 ### Fixed
 
+- Resolve the WSL executable independently of the Windows executable.
+- Register process listeners before launching and consume both output streams.
+- Reject native configuration saves when the loaded content changed externally
+  and give backups unique names.
+- Clarify that CLI validation checks the active configuration, identify local
+  note actions, and prevent edits or target changes while saving.
+- Improve local-note dialog keyboard handling, small-window scrolling and
+  primary-control contrast.
+- Report CLI output decoding, stream-read and event-delivery errors instead
+  of treating incomplete output as a successful run.
+- Deliver CLI completion through the command response so a lost completion
+  event cannot leave the interface waiting indefinitely.
+- Warn that all local notes are stored unencrypted instead of implying that
+  their free-text fields prevent secrets from being saved.
+- Prevent overlapping visible CLI runs, retry cancellation during startup,
+  and isolate blocked process input from other sessions.
+- Preserve newer interactive input while an earlier response is being sent.
+- Clear both current and legacy activity logs after explicit confirmation,
+  and report storage failures.
 - Generate SBOMs for direct Vite builds as well as package-script builds.
 - Generate SBOMs for standalone Cargo builds, including regeneration when
   an inventory is missing; Cargo builds now require Node.js and Syft.
+
+### Security
+
+- Disable Windows and WSL configuration saves until their file permission and
+  conflict handling guarantees are implemented; raw configuration viewing,
+  exporting and backup creation require warnings.
+- Remove the configuration-screen CLI reset and export shortcuts while their
+  safe backup and secret handling are unverified.
 
 ## [0.1.0] - 2026-11-27
 

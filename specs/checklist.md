@@ -1,23 +1,53 @@
-# NeuroLink GUI completion checklist
+# NeuroLink GUI verification checklist
 
-- [x] `corepack pnpm test` passes.
-- [x] `corepack pnpm lint` passes.
-- [x] `corepack pnpm build` passes.
-- [x] `cargo test --manifest-path src-tauri/Cargo.toml` passes.
-- [x] Dynamic command discovery is covered by a frontend test.
-- [x] Windows path preservation is covered by a frontend test.
-- [x] Quoted prompts and repeatable options are covered by frontend tests.
-- [x] WSL working-directory construction is covered by a Rust test.
-- [x] Secret redaction is covered by frontend and Rust tests.
-- [x] The Tauri debug package builds successfully.
-- [x] Native and WSL environment inspection is implemented and tested.
-- [x] NeuroLink global install/update actions use npm argument arrays.
-- [x] Configuration workflows are visible and reset requires confirmation.
-- [x] Provider setup/status and authentication workflows are visible.
-- [x] Model discovery and selection workflows are available.
-- [x] Secret-bearing output is absent from logs and persistence.
-- [x] Inventory entity create/edit/delete flows have focused tests.
-- [x] Config discovery and atomic save are tested for native and WSL runtimes.
-- [x] Config save rejects invalid JSON/YAML and creates a backup.
-- [x] Secret references are stored rather than plaintext secret values.
-- [x] Activity logs redact secrets and support search/filter/export/retention.
+Earlier unit-test and package results did not demonstrate real NeuroLink
+integration, WSL configuration behavior or complete secret protection.
+These claims are superseded and require new evidence.
+
+- [ ] Capability matrix covers the installed version and unsupported actions.
+- [ ] Real source-backed provider connection survives restart in isolation.
+- [ ] Accounts, keys, providers, connections, models and MCP show their source.
+- [ ] Unsupported mutations are visibly unavailable.
+- [ ] Configuration conflicts, failure preservation and unique backups pass.
+- [ ] Synthetic secrets are absent from logs and safe exports.
+- [ ] Immediate output, concurrent streams, exit status and cancellation pass.
+- [ ] Native and WSL process and configuration scenarios pass or are reported
+      explicitly as not verified.
+- [ ] Keyboard and small-window workflows are reviewed on a rendered GUI.
+- [ ] Each supported build generates valid JavaScript and Rust SBOM artifacts
+      and packaging/CI preserves them; generation failure fails the build.
+- [ ] `npm exec --yes pnpm@10 -- test`
+- [ ] `npm exec --yes pnpm@10 -- lint`
+- [ ] `npm exec --yes pnpm@10 -- build`
+- [ ] `cargo test --manifest-path src-tauri/Cargo.toml`
+- [ ] `npm exec --yes pnpm@10 -- tauri build --debug`
+- [ ] `npm exec --yes pnpm@10 -- release:check`
+- [ ] Packaged application smoke test, changelog, handoff and commits.
+
+Partial evidence (not sufficient to close the checks above): the isolated
+browser preview at 800×600 showed the account and configuration views;
+the local-note dialog received focus, trapped Shift+Tab and restored focus
+after Escape. The preview does not exercise Tauri or actual resources.
+The previously built desktop application displayed Installation and
+Users & accounts; other packaged workflows remain unverified.
+
+The fake-process tests cover read and output-delivery errors, invalid UTF-8,
+large simultaneous streams, nonzero exit and cancellation. The direct Vite
+build SBOM test verifies both successful generation and failure when Syft is
+missing. `node --test scripts/sbom/cargo.check.mjs` passed in an isolated
+Cargo target: a direct build generated both inventories, deleting them caused
+regeneration, and a missing Syft failed the build without leaving inventories.
+An isolated native CLI store confirmed that enabling and disabling a selected
+synthetic account persists across CLI invocations without changing another
+account. A mocked browser preview checked the account actions and confirmation;
+this is not an end-to-end Tauri test.
+
+Focused frontend tests also cover confirmed clearing of current and legacy
+logs, including partial storage failures, and preservation of newer interactive
+input while a previous send is pending. These do not replace the packaged
+application smoke test.
+
+The Windows descendant-cancellation regression test is intentionally ignored
+in normal runs. Running it explicitly demonstrates that a synthetic descendant
+can survive cancellation and keep output pipes open; this is not a passing
+cancellation scenario.

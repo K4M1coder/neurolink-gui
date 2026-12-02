@@ -1,57 +1,125 @@
 # NeuroLink GUI product specification
 
-## Platform
+## Purpose and source of truth
 
-The application is a native Tauri desktop client for Windows and Linux desktop.
-On Windows it may execute NeuroLink natively or inside a selected WSL
-distribution. In WSL/Linux desktop mode it executes NeuroLink directly.
+NeuroLink GUI is a Windows and Linux desktop client for a selected local
+NeuroLink installation, including selected WSL distributions. The installed
+CLI and its documented configuration files are authoritative. Browser-local
+records are not NeuroLink resources and must not be presented as such.
 
-## Command contract
+The GUI discovers capabilities for the selected runtime and version. It
+offers resource lists, forms and actions only where the corresponding
+NeuroLink contract is verified; unsupported operations are explicitly
+unavailable. The advanced command runner is not a substitute for supported
+management workflows.
 
-The CLI installed for the target runtime is authoritative. The GUI discovers
-top-level help and command-specific help dynamically and never assumes that an
-undocumented flag is safe or accepted.
+## Observed CLI capabilities
 
-The raw arguments field may express any positional or option supported by the
-selected NeuroLink command. Arguments are passed as an array to the process
-runner; they are never joined into and evaluated as a shell command.
+The following is evidence from the locally installed NeuroLink 13.20.2, not a
+promise about other versions or WSL installations:
 
-## Process behavior
+| Resource | Observed CLI operations | Limitations |
+| --- | --- | --- |
+| Authentication | List accounts as JSON; login, remove, enable, disable and refresh | Login is provider-specific; no generic account editor was found. |
+| Providers | List with `setup --list`; setup and status commands | Setup is interactive; generic persistent connection CRUD was not established. |
+| Models | List, search, resolve, compare, stats and best | No model CRUD command was found. |
+| MCP | List, add and remove servers | The observed add registers in memory; persistence across invocations was not established. |
+| Configuration | Show, validate, export, init and reset | No generic set or delete command was found. Safe direct file writes require separate platform guarantees. |
 
-- stdout and stderr are captured independently and streamed to the output view.
-- API keys, access tokens, passwords, and likely token-shaped values are
-  redacted before events reach the UI or logs.
-- cancellation terminates the selected child process.
-- working directory and WSL distribution are optional explicit inputs.
-- process failures retain useful diagnostics and a stable exit status.
+Account removal and Codex login import have additionally been exercised
+against synthetic, isolated native NeuroLink stores. Account proxy-pool
+enable/disable operations must target one selected account, require explicit
+confirmation, preserve other accounts and refresh discovery after success.
+Token status must not be presented as proxy-pool status, which the observed
+JSON account list does not expose. Other operations require isolated
+runtime tests before their effects are exposed as verified mutations.
+In NeuroLink 13.20.2, a synthetic non-interactive Anthropic API-key login
+creates a pool entry whose subsequent `loadTokens` fails with `Invalid time
+value` because its expiry is outside the JavaScript Date range. Do not offer
+that login flow as working until this upstream behavior is resolved and
+retested.
 
-## Acceptance
+For OpenAI, an isolated native 13.20.2 test confirmed that `setup openai`
+writes `OPENAI_API_KEY` and optionally `OPENAI_MODEL` to the working
+directory's `.env`, and that removing those entries directly changes what a
+fresh process detects. The CLI loads dotenv unless disabled and inherited
+environment variables take precedence; `DOTENV_CONFIG_PATH` can redirect
+reads without redirecting the setup writer. `setup openai --check` checks
+presence only and can exit successfully for missing or invalid values: it is
+not a connectivity or key-validity test. Editing or removing these settings
+remains unavailable until safe file writes and effective-target ambiguity
+are handled.
 
-1. A missing NeuroLink runtime produces a clear setup error.
-2. Top-level help and command-specific help are visible after discovery.
-3. Prompts containing spaces survive argument construction unchanged.
-4. Repeatable file/image options remain separate arguments.
-5. A running process can be cancelled.
-6. Secret-shaped output is redacted.
-7. Native Windows and Linux paths are never shell-interpolated.
-8. The GUI detects Node.js, npm, NeuroLink, and the target runtime.
-9. The GUI can install, update, and verify NeuroLink globally in native Windows
-   or a selected WSL distribution.
-10. The GUI exposes the NeuroLink `config` workflows init, show, validate,
-    export, and reset with destructive reset confirmation.
-11. The GUI discovers providers and exposes provider status, setup, and
-    authentication workflows.
-12. The GUI exposes model list, search, best, resolve, compare, and stats
-    workflows using the installed CLI as the source of truth.
-13. API keys, OAuth tokens, and other secret-shaped values are never persisted
-    or displayed by the GUI.
-14. The GUI presents NeuroLink users/auth accounts, keys, providers,
-    connections, and models in searchable list/table views.
-15. Every inventory entity can be created, inspected, updated, and deleted
-    through typed GUI actions; destructive actions require confirmation.
-16. Configuration files can be discovered, opened, validated, edited, backed
-    up, and saved directly without requiring the CLI output view.
-17. Configuration writes are atomic and preserve native Windows, Linux, and
-    WSL paths.
-18. The GUI persists redacted structured activity logs and exposes search,
-    filtering, detail, export, and bounded retention.
+## User-visible acceptance criteria
+
+1. Selecting a runtime, distribution and working directory identifies the
+   target of every discovery, mutation, configuration file and status.
+   Results from different contexts are not mixed.
+2. Provider discovery displays the providers returned by that installation.
+   Empty, loading, failure and unrecognized output are distinct states.
+3. Supported provider connections can be configured in forms, tested by an
+   explicit action and read back from NeuroLink after restart. A failed or
+   unavailable test must never be shown as connected.
+4. Accounts, key references, providers, connections, models and MCP resources
+   show their real source. Create, edit and delete are offered only when the
+   selected installation provides a verified operation; deletion requires
+   confirmation. Unsupported actions explain the limitation.
+5. Existing browser-local inventory is retained separately and is never
+   automatically applied to NeuroLink.
+6. NeuroLink configuration files are discovered and identified by type and
+   target. Loading and saving preserve unknown data. Invalid edits, changed
+   targets, external changes and failed writes must not destroy the original.
+   Backups are recoverable and do not overwrite each other.
+7. Secrets are masked by default. Display or raw export requires an explicit
+   warning and confirmation. Native configuration and backups may contain
+   secrets; the GUI must explain this and protect access as supported by the
+   platform. Secrets must not enter activity logs or their safe export.
+8. A CLI process captures stdout and stderr independently, does not lose
+   immediate events, supports cancellation, and reports nonzero exit status
+   as failure. It passes arguments without shell interpolation. Windows
+   native and WSL resolve their respective executables independently.
+9. Logs provide bounded retention, filtering, search, safe export and
+   confirmed clearing. No raw command arguments or sensitive output are
+   persisted.
+10. Main workflows are keyboard accessible, expose loading and error states,
+    and remain usable in a small resizable desktop window.
+11. Every supported application build produces a machine-readable SBOM for
+    its JavaScript and Rust dependencies. Packaging and CI retain the SBOM
+    with their build artifacts; generation failure fails the build visibly.
+
+## Required tests before implementation
+
+- Fake CLI: two providers, empty result, failure, unrecognized format and
+  unsupported actions; no failed action mutates inventory.
+- Isolated config: create, read, modify and delete supported settings; restart
+  and reread; external edit conflict; invalid data; failure preserving the
+  original; distinct rapid backups and runtime isolation.
+- Synthetic secrets in inputs, outputs, errors, safe exports and logs;
+  explicit raw reveal/export and backup permission behavior.
+- Fake process: immediate output, simultaneous large stdout/stderr, nonzero
+  exit, cancellation, native/WSL executable selection and spaced arguments;
+  decoding, stream-read and output-delivery failures are reported even when
+  the process itself exits successfully. The command response delivers the
+  terminal result without relying on a separate completion event; an IPC
+  rejection is reported as an unknown outcome rather than success. Overlapping
+  visible runs are rejected, early cancellation is retried until the process
+  starts or finishes, and blocked input must not hold the global input map.
+- Safe log export excludes free-text messages and other unvalidated metadata,
+  including values persisted before the current application version.
+- Confirmed log clearing removes current and legacy log stores without
+  deleting unrelated data, reports partial failures, and leaves data intact
+  when confirmation is declined. Sending process input clears only the
+  submitted text after success and preserves text entered while sending.
+- Account enable/disable: isolated synthetic accounts retain their credentials,
+  affect only the selected account across separate CLI invocations, and
+  reject unsafe or mismatched identities.
+- UI: provider-to-connection workflow, required-field errors, destructive
+  confirmation, keyboard focus and accessible status.
+- Build: a clean frontend build and a Tauri package build generate valid SBOM
+  artifacts covering the resolved JavaScript and Rust dependencies; failed
+  generation fails the build. A standalone Cargo build must also generate
+  both inventories within its Cargo build output, rerun when either inventory
+  disappears or a lockfile changes, and fail if generation fails.
+
+All integration tests use isolated directories and synthetic credentials.
+Real-provider and platform tests are reported separately from simulated tests.

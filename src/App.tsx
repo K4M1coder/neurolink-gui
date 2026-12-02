@@ -6,6 +6,11 @@ import {
   parseTopLevelCommands,
   redactPreview,
 } from './lib/cli'
+import { parseProviderList, type DiscoveredProvider } from './lib/providers'
+import { parseModelRegistry, type DiscoveredModel } from './lib/models'
+import { accountPoolArguments, accountRemovalArguments, codexImportArguments, parseAccounts, type DiscoveredAccount } from './lib/accounts'
+import { cancelWhenReady, createProcessGate, processOutcome, runCli, sendProcessInput } from './lib/process'
+import { clearActivityLogs, processLogMessage, safeLogExport } from './lib/logs'
 import {
   loadInventory,
   loadLogs,
@@ -84,34 +89,236 @@ function App() {
   const [output, setOutput] = useState('')
   const [status, setStatus] = useState('Ready')
   const [sessionId, setSessionId] = useState<string | null>(null)
+  const [processRunning, setProcessRunning] = useState(false)
+  const [cancelPending, setCancelPending] = useState(false)
   const [stdinText, setStdinText] = useState('')
   const unlistenRef = useRef<Array<() => void>>([])
+  const activeInvocation = useRef(0)
+  const processGate = useRef(createProcessGate())
+  const cancelRequest = useRef<AbortController | null>(null)
 
   const [configFiles, setConfigFiles] = useState<string[]>([])
   const [configPath, setConfigPath] = useState('')
   const [configContent, setConfigContent] = useState('')
+  const [loadedConfig, setLoadedConfig] = useState<{ path: string; distro: string; content: string } | null>(null)
   const [configStatus, setConfigStatus] = useState('No configuration loaded')
+  const configSelection = useRef(0)
+  const [configSaving, setConfigSaving] = useState(false)
+  const configSaveInProgress = useRef(false)
 
   const [query, setQuery] = useState('')
+  const [discoveredProviders, setDiscoveredProviders] = useState<DiscoveredProvider[] | null>(null)
+  const [providerStatus, setProviderStatus] = useState('Discover providers for the selected runtime.')
+  const [discoveredModels, setDiscoveredModels] = useState<DiscoveredModel[] | null>(null)
+  const [modelStatus, setModelStatus] = useState('Load models for the selected runtime.')
+  const [discoveredAccounts, setDiscoveredAccounts] = useState<DiscoveredAccount[] | null>(null)
+  const [accountStatus, setAccountStatus] = useState('Sync accounts for the selected runtime.')
+  const [accountActionPending, setAccountActionPending] = useState(false)
+  const [codexLabel, setCodexLabel] = useState('')
+  const accountActionInProgress = useRef(false)
+  const accountRequest = useRef(0)
+  const providerContext = useRef(0)
   const [logFilter, setLogFilter] = useState<'all' | ActivityLog['status']>('all')
+  const [logExportStatus, setLogExportStatus] = useState('')
+  const clearedLogs = useRef<ActivityLog[] | null>(null)
   const [editorKind, setEditorKind] = useState<EditorKind | null>(null)
   const [editorId, setEditorId] = useState<string | null>(null)
   const [editor, setEditor] = useState<Record<string, string>>({})
+  const editorDialog = useRef<HTMLElement | null>(null)
+  const editorTrigger = useRef<HTMLElement | null>(null)
 
   useEffect(() => saveInventory(inventory), [inventory])
-  useEffect(() => saveLogs(logs), [logs])
+  useEffect(() => {
+    const justCleared = clearedLogs.current === logs
+    clearedLogs.current = null
+    if (!justCleared) saveLogs(logs)
+  }, [logs])
+
+  const hasUnsavedConfig = loadedConfig ? configContent !== loadedConfig.content : configContent !== ''
 
   useEffect(() => {
+    if (!hasUnsavedConfig) return
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload)
+  }, [hasUnsavedConfig])
+
+  useEffect(() => {
+    if (!editorKind) return
+    editorDialog.current?.querySelector<HTMLElement>('input, select, button')?.focus()
+    return () => { editorTrigger.current?.focus() }
+  }, [editorKind])
+
+  const updateContext = (nextDistro: string, nextCwd: string) => {
+    if (accountActionInProgress.current || configSaveInProgress.current) return
+    if (hasUnsavedConfig &&
+        !window.confirm('Changing the runtime or working directory will discard unsaved configuration edits. Continue?')) return
+    providerContext.current += 1
+    accountRequest.current += 1
+    configSelection.current += 1
+    setDistro(nextDistro)
+    setCwd(nextCwd)
+    setDiscoveredProviders(null)
+    setProviderStatus('Discover providers for the selected runtime.')
+    setDiscoveredModels(null)
+    setModelStatus('Load models for the selected runtime.')
+    setDiscoveredAccounts(null)
+    setAccountStatus('Sync accounts for the selected runtime.')
+    setConfigFiles([])
+    setConfigPath('')
+    setConfigContent('')
+    setLoadedConfig(null)
+    setConfigStatus('No configuration loaded')
+  }
+
+  const discoverProviders = async () => {
+    const context = providerContext.current
+    setProviderStatus('Discovering providers…')
+    try {
+      const output = await invoke<string>('discover_providers', {
+        request: { executable: null, args: [], cwd: cwd || null, distro: distro || null },
+      })
+      const providers = parseProviderList(output)
+      if (providerContext.current !== context) return
+      setDiscoveredProviders(providers)
+      setProviderStatus(providers.length ? `${providers.length} providers discovered.` : 'No providers returned.')
+    } catch (error) {
+      if (providerContext.current !== context) return
+      setDiscoveredProviders(null)
+      setProviderStatus(`Provider discovery failed: ${redactPreview(String(error))}`)
+    }
+  }
+
+  const discoverModels = async () => {
+    const context = providerContext.current
+    setModelStatus('Loading models…')
+    try {
+      const output = await invoke<string>('discover_models', {
+        request: { executable: null, args: [], cwd: cwd || null, distro: distro || null },
+      })
+      const models = parseModelRegistry(output)
+      if (providerContext.current !== context) return
+      setDiscoveredModels(models)
+      setModelStatus(models.length ? `${models.length} models discovered.` : 'No models returned.')
+    } catch (error) {
+      if (providerContext.current !== context) return
+      setDiscoveredModels(null)
+      setModelStatus(`Model discovery failed: ${redactPreview(String(error))}`)
+    }
+  }
+
+  const discoverAccounts = async (afterSuccess = '') => {
+    const context = providerContext.current
+    const requestId = ++accountRequest.current
+    setAccountStatus('Loading accounts…')
+    try {
+      const output = await invoke<string>('discover_accounts', {
+        request: { executable: null, args: [], cwd: cwd || null, distro: distro || null },
+      })
+      const accounts = parseAccounts(output)
+      if (providerContext.current !== context || accountRequest.current !== requestId) return
+      setDiscoveredAccounts(accounts)
+      setAccountStatus(`${afterSuccess}${accounts.length ? `${accounts.length} accounts discovered.` : 'No authenticated accounts found.'}`)
+    } catch (error) {
+      if (providerContext.current !== context || accountRequest.current !== requestId) return
+      setDiscoveredAccounts(null)
+      setAccountStatus(`Account discovery failed: ${redactPreview(String(error))}`)
+    }
+  }
+
+  const accountRuntime = distro ? `WSL distribution ${distro}` : environment?.runtime === 'linux' ? 'native Linux' : environment?.runtime === 'windows' ? 'native Windows' : 'the native runtime'
+  const accountTarget = `${accountRuntime}${cwd ? ` (working directory: ${cwd})` : ''}`
+
+  const removeAccount = (account: DiscoveredAccount) => {
+    if (accountActionInProgress.current) return
+    let args: string[]
+    try {
+      args = accountRemovalArguments(account)
+    } catch (error) {
+      setAccountStatus(String(error))
+      return
+    }
+    if (!window.confirm(`Remove the NeuroLink account "${account.key}" and its stored credentials from ${accountTarget}? This cannot be undone.`)) return
+    void runAccountAction(args, 'remove')
+  }
+
+  const importCodexAccount = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (accountActionInProgress.current) return
+    let args: string[]
+    try {
+      args = codexImportArguments(codexLabel)
+    } catch (error) {
+      setAccountStatus(String(error))
+      return
+    }
+    if (!window.confirm(`Import the existing Codex login into NeuroLink on ${accountTarget} as "${codexLabel}"? This stores credentials and may refresh an existing matching account.`)) return
+    void runAccountAction(args, 'import')
+  }
+
+  const setAccountPool = (account: DiscoveredAccount, action: 'enable' | 'disable') => {
+    if (accountActionInProgress.current) return
+    let args: string[]
+    try {
+      args = accountPoolArguments(account, action)
+    } catch (error) {
+      setAccountStatus(String(error))
+      return
+    }
+    const effect = action === 'disable' ? 'take it out of the proxy pool without deleting credentials' : 'allow it in the proxy pool again'
+    if (!window.confirm(`${action === 'disable' ? 'Disable' : 'Enable'} "${account.key}" on ${accountTarget}? This will ${effect}.`)) return
+    void runAccountAction(args, action)
+  }
+
+  const runAccountAction = async (args: string[], action: 'remove' | 'import' | 'enable' | 'disable') => {
+    const labels = {
+      remove: { progress: 'Removing account…', success: 'NeuroLink account removed.', failure: 'Account removal failed or its result is unavailable. Refresh the account list before retrying.' },
+      import: { progress: 'Importing Codex account…', success: 'Codex account imported.', failure: 'Codex import failed or its result is unavailable. Refresh the account list before retrying.' },
+      enable: { progress: 'Enabling account…', success: 'Account enabled for the proxy pool.', failure: 'Account enable failed or its result is unavailable. Refresh the account list before retrying.' },
+      disable: { progress: 'Disabling account…', success: 'Account disabled for the proxy pool.', failure: 'Account disable failed or its result is unavailable. Refresh the account list before retrying.' },
+    }[action]
+    const context = providerContext.current
+    const id = crypto.randomUUID()
+    accountActionInProgress.current = true
+    accountRequest.current += 1
+    setAccountActionPending(true)
+    setAccountStatus(labels.progress)
+    try {
+      const result = await runCli(id, { executable: null, args, cwd: cwd || null, distro: distro || null })
+      if (processOutcome(result) !== 'finished') {
+        throw new Error('Account action failed')
+      }
+      appendLog('system', 'finished', labels.success)
+      if (providerContext.current === context) await discoverAccounts(`${labels.success} `)
+    } catch {
+      appendLog('system', 'failed', labels.failure)
+      if (providerContext.current === context) {
+        setAccountStatus(labels.failure)
+      }
+    } finally {
+      accountActionInProgress.current = false
+      setAccountActionPending(false)
+    }
+  }
+
+  useEffect(() => {
+    let active = true
     invoke<string>('discover_cli', {
       request: { executable: null, args: [], cwd: cwd || null, distro: distro || null },
     })
       .then((text) => {
+        if (!active) return
         const discovered = parseTopLevelCommands(text)
         setHelp(text)
         setCommands(discovered)
         setCommand((current) => discovered.includes(current) ? current : discovered[0] || 'generate')
       })
-      .catch((error) => setHelp(redactPreview(String(error))))
+      .catch((error) => {
+        if (active) setHelp(redactPreview(String(error)))
+      })
+    return () => { active = false }
   }, [cwd, distro])
 
   const refreshEnvironment = async () => {
@@ -147,7 +354,11 @@ function App() {
     }
   }, [distro])
 
-  useEffect(() => () => unlistenRef.current.forEach((unlisten) => unlisten()), [])
+  useEffect(() => () => {
+    activeInvocation.current += 1
+    cancelRequest.current?.abort()
+    unlistenRef.current.forEach((unlisten) => unlisten())
+  }, [])
 
   const appendLog = (
     category: ActivityLog['category'],
@@ -176,57 +387,89 @@ function App() {
     args: string[],
     category: ActivityLog['category'] = 'process',
   ) => {
+    if (!processGate.current.tryStart()) return
+    const invocation = ++activeInvocation.current
+    setProcessRunning(true)
     setActiveView('execute')
     setCommand(selectedCommand)
     setArgumentText(args.join(' '))
     setOutput('')
     setStatus('Running')
-    appendLog(category, 'running', `${selectedCommand} ${args.join(' ')}`)
+    appendLog(category, 'running', processLogMessage('running'))
     unlistenRef.current.forEach((unlisten) => unlisten())
     unlistenRef.current = []
     try {
-      const id = await invoke<string>('run_cli', {
-        request: {
-          executable: null,
-          args: [selectedCommand, ...args],
-          cwd: cwd || null,
-          distro: distro || null,
-        },
-      })
-      setSessionId(id)
+      const id = crypto.randomUUID()
       const unlistenOutput = await listen<{ stream: 'stdout' | 'stderr'; text: string }>(
         `neurolink-output-${id}`,
-        (event) => setOutput((current) => `${current}${event.payload.text}\n`),
+        (event) => {
+          if (activeInvocation.current === invocation) setOutput((current) => `${current}${event.payload.text}\n`)
+        },
       )
-      const unlistenFinished = await listen<number | null>(`neurolink-finished-${id}`, (event) => {
-        const finishedStatus = event.payload === null ? 'Cancelled' : 'Finished'
-        setStatus(event.payload === null ? 'Cancelled' : `Finished (exit ${event.payload})`)
-        setSessionId(null)
-        appendLog(
-          category,
-          finishedStatus === 'Cancelled' ? 'cancelled' : 'finished',
-          `${selectedCommand} completed`,
-          event.payload ?? undefined,
-        )
+      if (activeInvocation.current !== invocation) {
+        unlistenOutput()
+        return
+      }
+      unlistenRef.current = [unlistenOutput]
+      setSessionId(id)
+      const result = await runCli(id, {
+        executable: null,
+        args: [selectedCommand, ...args],
+        cwd: cwd || null,
+        distro: distro || null,
       })
-      unlistenRef.current = [unlistenOutput, unlistenFinished]
+      if (activeInvocation.current !== invocation) return
+      const { cancelled, exitCode, error } = result
+      setStatus(error ? `Process error: ${redactPreview(error)}` : cancelled ? 'Cancelled' : exitCode === null ? 'Process terminated without an exit code' : exitCode === 0 ? 'Finished (exit 0)' : `Failed (exit ${exitCode})`)
+      setSessionId(null)
+      const outcome = processOutcome(result)
+      appendLog(category, outcome, processLogMessage(outcome), exitCode ?? undefined)
     } catch (error) {
-      setStatus('Failed')
+      if (activeInvocation.current !== invocation) return
+      unlistenRef.current.forEach((unlisten) => unlisten())
+      unlistenRef.current = []
+      setSessionId(null)
+      setStatus('Process failed or result unavailable')
       const message = redactPreview(String(error))
       setOutput(message)
-      appendLog(category, 'failed', message)
+      appendLog(category, 'failed', processLogMessage('failed'))
+    } finally {
+      processGate.current.finish()
+      if (activeInvocation.current === invocation) {
+        cancelRequest.current?.abort()
+        cancelRequest.current = null
+        setCancelPending(false)
+        setProcessRunning(false)
+      }
     }
   }
 
   const cancel = async () => {
-    if (!sessionId) return
-    await invoke('cancel_cli', { sessionId })
+    if (!sessionId || cancelRequest.current) return
+    const request = new AbortController()
+    cancelRequest.current = request
+    setCancelPending(true)
+    setStatus('Cancelling…')
+    let accepted = false
+    try {
+      accepted = await cancelWhenReady(sessionId, request.signal)
+    } catch (error) {
+      if (!request.signal.aborted) setStatus(`Unable to cancel: ${redactPreview(String(error))}`)
+    } finally {
+      if (!accepted && cancelRequest.current === request) {
+        cancelRequest.current = null
+        setCancelPending(false)
+      }
+    }
   }
 
   const sendInput = async () => {
     if (!sessionId || !stdinText.trim()) return
-    await invoke('send_cli_input', { sessionId, input: stdinText })
-    setStdinText('')
+    try {
+      await sendProcessInput(sessionId, stdinText, setStdinText)
+    } catch {
+      setStatus('Unable to send process input')
+    }
   }
 
   const runAdvanced = async () => {
@@ -236,6 +479,8 @@ function App() {
 
   const manageNeuroLink = async (action: 'install' | 'update' | 'uninstall') => {
     if (action === 'uninstall' && !window.confirm('Uninstall NeuroLink globally from the selected runtime?')) return
+    if (!processGate.current.tryStart()) return
+    setProcessRunning(true)
     setStatus(action === 'install' ? 'Installing NeuroLink' : action === 'update' ? 'Updating NeuroLink' : 'Uninstalling NeuroLink')
     setOutput('')
     try {
@@ -250,56 +495,101 @@ function App() {
       const message = redactPreview(String(error))
       setStatus('Failed')
       setOutput(message)
-      appendLog('installation', 'failed', message)
+      appendLog('installation', 'failed', `NeuroLink ${action} failed`)
+    } finally {
+      processGate.current.finish()
+      setProcessRunning(false)
     }
   }
 
   const discoverConfigFiles = async () => {
+    const context = providerContext.current
+    const selection = configSelection.current
     setConfigStatus('Discovering configuration files')
     try {
       const files = await invoke<string[]>('list_config_files', {
-        request: { path: null, content: null, distro: distro || null },
+        request: { path: null, content: null, distro: distro || null, cwd: cwd || null },
       })
+      if (providerContext.current !== context) return
       setConfigFiles(files)
       setConfigStatus(files.length ? `${files.length} configuration file(s) found` : 'No configuration file found')
-      if (files.length && !configPath) setConfigPath(files[0])
+      if (files.length && !configPath && configSelection.current === selection) setConfigPath(files[0])
     } catch (error) {
+      if (providerContext.current !== context) return
       setConfigStatus(redactPreview(String(error)))
     }
   }
 
+  const updateConfigPath = (path: string) => {
+    if (configSaveInProgress.current) return
+    if (path === configPath) return
+    if (hasUnsavedConfig &&
+        !window.confirm('Changing the file will discard unsaved configuration edits. Continue?')) return
+    configSelection.current += 1
+    setConfigPath(path)
+    setConfigContent('')
+    setLoadedConfig(null)
+    setConfigStatus('Open the selected configuration file.')
+  }
+
   const readConfig = async (path = configPath) => {
     if (!path) return
+    if (hasUnsavedConfig &&
+        !window.confirm('Opening a file will discard unsaved configuration edits. Continue?')) return
+    if (!window.confirm('This file may contain secrets. Opening it will display its raw contents. Continue?')) return
+    const context = providerContext.current
+    const selection = ++configSelection.current
+    const targetDistro = distro
     setConfigStatus('Loading configuration')
     try {
       const document = await invoke<ConfigDocument>('read_config', {
         request: { path, content: null, distro: distro || null },
       })
+      if (providerContext.current !== context || configSelection.current !== selection || configSaveInProgress.current) return
       setConfigPath(document.path)
       setConfigContent(document.content)
+      setLoadedConfig({ path: document.path, distro: targetDistro, content: document.content })
       setConfigStatus('Configuration loaded')
     } catch (error) {
+      if (providerContext.current !== context || configSelection.current !== selection) return
       setConfigStatus(redactPreview(String(error)))
     }
   }
 
   const writeConfig = async () => {
+    if (configSaveInProgress.current) return
     if (!configPath) return
+    if (!loadedConfig || loadedConfig.path !== configPath || loadedConfig.distro !== distro) {
+      setConfigStatus('Load the selected file in this runtime before saving.')
+      return
+    }
+    if (!window.confirm('The backup may contain secrets and will be stored beside the configuration file. Continue?')) return
+    const context = providerContext.current
+    const selection = configSelection.current
+    configSaveInProgress.current = true
+    setConfigSaving(true)
     setConfigStatus('Validating and saving')
     try {
       const result = await invoke<ConfigWriteResult>('write_config', {
-        request: { path: configPath, content: configContent, distro: distro || null },
+        request: { path: configPath, content: configContent, expected_content: loadedConfig.content, distro: distro || null },
       })
+      appendLog('configuration', 'finished', 'Configuration saved')
+      if (providerContext.current !== context || configSelection.current !== selection) return
+      setLoadedConfig({ path: configPath, distro, content: configContent })
       setConfigStatus(result.backup_path ? `Saved; backup: ${result.backup_path}` : 'Saved')
-      appendLog('configuration', 'finished', `Saved ${result.path}`)
     } catch (error) {
+      appendLog('configuration', 'failed', 'Configuration save failed')
+      if (providerContext.current !== context || configSelection.current !== selection) return
       const message = redactPreview(String(error))
       setConfigStatus(message)
-      appendLog('configuration', 'failed', message)
+    } finally {
+      configSaveInProgress.current = false
+      setConfigSaving(false)
     }
   }
 
   const openEditor = (kind: EditorKind, id: string | null = null) => {
+    editorTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     setEditorKind(kind)
     setEditorId(id)
     if (kind === 'account') {
@@ -348,12 +638,12 @@ function App() {
       const models = upsertRecord(current.models, item)
       return { ...current, models }
     })
-    appendLog('system', 'finished', `${editorKind} ${editorId ? 'updated' : 'created'}`)
+    appendLog('system', 'finished', `Local ${editorKind} note ${editorId ? 'updated' : 'created'}`)
     setEditorKind(null)
   }
 
   const deleteRecord = (kind: EditorKind, id: string, label: string) => {
-    if (!window.confirm(`Delete ${label}?`)) return
+    if (!window.confirm(`Delete local note "${label}"? This does not affect NeuroLink.`)) return
     setInventory((current) => {
       if (kind === 'account') return { ...current, accounts: removeRecord(current.accounts, id) }
       if (kind === 'key') return { ...current, keys: removeRecord(current.keys, id) }
@@ -361,7 +651,7 @@ function App() {
       if (kind === 'connection') return { ...current, connections: removeRecord(current.connections, id) }
       return { ...current, models: removeRecord(current.models, id) }
     })
-    appendLog('system', 'finished', `${kind} deleted`)
+    appendLog('system', 'finished', `Local ${kind} note deleted`)
   }
 
   const matches = (values: string[]) => values.some((value) => value.toLowerCase().includes(query.toLowerCase()))
@@ -371,13 +661,33 @@ function App() {
   )
 
   const exportLogs = () => {
-    const blob = new Blob([JSON.stringify(filteredLogs, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `neurolink-logs-${new Date().toISOString().slice(0, 10)}.json`
-    link.click()
-    URL.revokeObjectURL(url)
+    try {
+      const blob = new Blob([JSON.stringify(safeLogExport(filteredLogs), null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      try {
+        const link = document.createElement('a')
+        link.href = url
+        link.download = `neurolink-logs-${new Date().toISOString().slice(0, 10)}.json`
+        link.click()
+      } finally {
+        URL.revokeObjectURL(url)
+      }
+      setLogExportStatus('Safe export requested; detailed messages are omitted.')
+    } catch {
+      setLogExportStatus('Log export failed.')
+    }
+  }
+
+  const clearLogs = () => {
+    try {
+      if (!clearActivityLogs(localStorage, (message) => window.confirm(message))) return
+      const empty: ActivityLog[] = []
+      clearedLogs.current = empty
+      setLogs(empty)
+      setLogExportStatus('Current and legacy activity logs cleared.')
+    } catch {
+      setLogExportStatus('Could not clear all activity logs. Some logs may remain; try again.')
+    }
   }
 
   const tableEmpty = 'No records match the current search.'
@@ -392,9 +702,9 @@ function App() {
           ))}
         </nav>
         <label htmlFor="distro">WSL distribution</label>
-        <input id="distro" value={distro} onChange={(event) => setDistro(event.target.value)} placeholder="Windows native (leave empty)" />
+        <input id="distro" value={distro} onChange={(event) => updateContext(event.target.value, cwd)} placeholder="Windows native (leave empty)" disabled={accountActionPending || configSaving} />
         <label htmlFor="cwd">Working directory</label>
-        <input id="cwd" value={cwd} onChange={(event) => setCwd(event.target.value)} placeholder="Optional" />
+        <input id="cwd" value={cwd} onChange={(event) => updateContext(distro, event.target.value)} placeholder="Optional" disabled={accountActionPending || configSaving} />
         <label htmlFor="command">Advanced command</label>
         <select id="command" value={command} onChange={(event) => setCommand(event.target.value)}>
           {(commands.length ? commands : [command]).map((item) => <option key={item} value={item}>{item}</option>)}
@@ -413,20 +723,20 @@ function App() {
           )}
           {activeView === 'accounts' && (
             <>
-              <button type="button" className="secondary" onClick={() => runInvocation('auth', ['list'], 'process')}>Sync accounts</button>
-              <button type="button" className="secondary" onClick={() => runInvocation('auth', ['status'], 'process')}>Check status</button>
+              <button type="button" className="secondary" onClick={() => void discoverAccounts()} disabled={accountActionPending}>Sync accounts</button>
+              <button type="button" className="secondary" disabled={processRunning} onClick={() => runInvocation('auth', ['status'], 'process')}>Check status</button>
             </>
           )}
           {activeView === 'providers' && (
             <>
-              <button type="button" className="secondary" onClick={() => runInvocation('setup', ['--list'], 'process')}>Discover providers</button>
-              <button type="button" className="secondary" onClick={() => runInvocation('provider', ['status'], 'process')}>Check connectivity</button>
+              <button type="button" className="secondary" onClick={discoverProviders}>Discover providers</button>
+              <button type="button" className="secondary" disabled={processRunning} onClick={() => runInvocation('provider', ['status'], 'process')}>Check connectivity</button>
             </>
           )}
           {activeView === 'models' && (
             <>
-              <button type="button" className="secondary" onClick={() => runInvocation('models', ['list', '--format', 'json'], 'process')}>List from CLI</button>
-              <button type="button" className="secondary" onClick={() => runInvocation('models', ['stats'], 'process')}>Registry stats</button>
+              <button type="button" className="secondary" onClick={discoverModels}>Load model registry</button>
+              <button type="button" className="secondary" disabled={processRunning} onClick={() => runInvocation('models', ['stats'], 'process')}>Registry stats</button>
             </>
           )}
           {activeView === 'logs' && (
@@ -435,8 +745,8 @@ function App() {
               <select aria-label="Log status" value={logFilter} onChange={(event) => setLogFilter(event.target.value as typeof logFilter)}>
                 <option value="all">All statuses</option><option value="running">Running</option><option value="finished">Finished</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option>
               </select>
-              <button type="button" className="secondary" onClick={exportLogs}>Export</button>
-              <button type="button" className="danger" onClick={() => { if (window.confirm('Clear all activity logs?')) setLogs([]) }}>Clear</button>
+              <button type="button" className="secondary" onClick={exportLogs}>Export safe logs</button>
+              <button type="button" className="danger" onClick={clearLogs}>Clear</button>
             </>
           )}
         </div>
@@ -453,9 +763,9 @@ function App() {
               <section><span>NeuroLink</span><strong>{environment?.neurolink || 'Not installed'}</strong></section>
             </div>
             <section className="management-card actions-card">
-              <button type="button" onClick={() => manageNeuroLink('install')} disabled={!environment?.npm}>Install</button>
-              <button type="button" className="secondary" onClick={() => manageNeuroLink('update')} disabled={!environment?.neurolink}>Update</button>
-              <button type="button" className="danger" onClick={() => manageNeuroLink('uninstall')} disabled={!environment?.neurolink}>Uninstall</button>
+              <button type="button" onClick={() => manageNeuroLink('install')} disabled={processRunning || !environment?.npm}>Install</button>
+              <button type="button" className="secondary" onClick={() => manageNeuroLink('update')} disabled={processRunning || !environment?.neurolink}>Update</button>
+              <button type="button" className="danger" onClick={() => manageNeuroLink('uninstall')} disabled={processRunning || !environment?.neurolink}>Uninstall</button>
             </section>
           </div>
         )}
@@ -463,35 +773,57 @@ function App() {
         {activeView === 'config' && (
           <div className="config-view">
             <div className="config-controls">
-              <button type="button" className="secondary" onClick={discoverConfigFiles}>Discover files</button>
-              <select value={configPath} onChange={(event) => setConfigPath(event.target.value)}>
+              <button type="button" className="secondary" onClick={discoverConfigFiles} disabled={configSaving}>Discover files</button>
+              <select aria-label="Discovered configuration file" value={configPath} onChange={(event) => updateConfigPath(event.target.value)} disabled={configSaving}>
                 <option value="">Select a configuration file</option>
                 {configFiles.map((path) => <option key={path} value={path}>{path}</option>)}
               </select>
-              <input value={configPath} onChange={(event) => setConfigPath(event.target.value)} aria-label="Configuration file path" placeholder="Explicit config path" />
-              <button type="button" onClick={() => readConfig()} disabled={!configPath}>Open</button>
-              <button type="button" className="secondary" onClick={writeConfig} disabled={!configPath || !configContent}>Save with backup</button>
+              <input value={configPath} onChange={(event) => updateConfigPath(event.target.value)} aria-label="Configuration file path" placeholder="Explicit config path" disabled={configSaving} />
+              <button type="button" onClick={() => readConfig()} disabled={!configPath || configSaving}>Open</button>
+              <button type="button" className="secondary" onClick={writeConfig} disabled={configSaving || !configPath || !loadedConfig || loadedConfig.path !== configPath || loadedConfig.distro !== distro || !!distro || environment?.runtime !== 'linux'}>Save with backup</button>
             </div>
-            <p className="config-status">{configStatus}</p>
-            <textarea className="config-editor" value={configContent} onChange={(event) => setConfigContent(event.target.value)} spellCheck={false} aria-label="Configuration file content" />
+            <p className="config-status" role="status">{configStatus}</p>
+            {distro && <p>Saving WSL configuration is temporarily unavailable to prevent unsafe writes.</p>}
+            {!distro && environment?.runtime === 'windows' && <p>Saving Windows configuration is temporarily unavailable until file permissions can be preserved.</p>}
+            <textarea className="config-editor" value={configContent} onChange={(event) => {
+              configSelection.current += 1
+              setConfigContent(event.target.value)
+              setConfigStatus('Configuration edited.')
+            }} spellCheck={false} aria-label="Configuration file content" disabled={configSaving} />
             <div className="config-actions">
               <label className="file-action">
                 Import file
                 <input
                   type="file"
                   accept=".json,.yaml,.yml,.txt"
+                  disabled={configSaving || !loadedConfig || loadedConfig.path !== configPath}
                   onChange={async (event) => {
                     const file = event.target.files?.[0]
                     if (!file) return
-                    setConfigContent(await file.text())
-                    setConfigStatus(`Imported ${file.name}; review and save`)
+                    event.target.value = ''
+                    if (hasUnsavedConfig && !window.confirm('Importing a file will discard unsaved configuration edits. Continue?')) return
+                    if (!window.confirm('The imported file may contain secrets. Its raw contents will be displayed. Continue?')) return
+                    const context = providerContext.current
+                    const selection = configSelection.current
+                    try {
+                      const content = await file.text()
+                      if (providerContext.current !== context || configSelection.current !== selection || configSaveInProgress.current) return
+                      setConfigContent(content)
+                      setConfigStatus(`Imported ${file.name}; review before saving to the open file.`)
+                    } catch {
+                      if (providerContext.current === context && configSelection.current === selection) {
+                        setConfigStatus('Unable to read the imported file.')
+                      }
+                    }
                   }}
                 />
               </label>
+              {!loadedConfig && <span>Open the destination file before importing.</span>}
               <button type="button" className="secondary" onClick={() => {
                 if (!configContent) return
-                const extension = configPath.toLowerCase().endsWith('.json') ? 'json' : 'yaml'
-                const blob = new Blob([configContent], { type: extension === 'json' ? 'application/json' : 'application/yaml' })
+                if (!window.confirm('The exported file may contain secrets in plain text. Continue?')) return
+                const extension = configPath.toLowerCase().endsWith('.env') ? 'env' : configPath.toLowerCase().endsWith('.json') ? 'json' : 'yaml'
+                const blob = new Blob([configContent], { type: extension === 'json' ? 'application/json' : extension === 'env' ? 'text/plain' : 'application/yaml' })
                 const url = URL.createObjectURL(blob)
                 const link = document.createElement('a')
                 link.href = url
@@ -499,18 +831,41 @@ function App() {
                 link.click()
                 URL.revokeObjectURL(url)
               }} disabled={!configContent}>Export file</button>
-              <button type="button" className="secondary" onClick={() => runInvocation('config', ['validate'], 'configuration')}>Validate through CLI</button>
-              <button type="button" className="secondary" onClick={() => runInvocation('config', ['export'], 'configuration')}>Export via CLI</button>
-              <button type="button" className="danger" onClick={() => {
-                if (window.confirm('Reset NeuroLink configuration to defaults?')) runInvocation('config', ['reset'], 'configuration')
-              }}>Reset through CLI</button>
+              <button type="button" className="secondary" disabled={processRunning} onClick={() => runInvocation('config', ['validate'], 'configuration')}>Validate active CLI configuration</button>
             </div>
+            <p>CLI validation checks NeuroLink's active configuration, not the editor contents.</p>
+            <p>Configuration reset is unavailable here until safe backup and conflict handling are supported. Advanced commands can still modify files.</p>
           </div>
         )}
 
         {activeView === 'accounts' && (
+          <>
+          <section className="inventory-view">
+            <h2>Authenticated NeuroLink accounts</h2>
+            <p role="status">{accountStatus}</p>
+            <p>Token status does not indicate whether an account is enabled in the proxy pool. Pool status is not available in the account list.</p>
+            <form className="account-import" onSubmit={importCodexAccount}>
+              <label htmlFor="codex-label">Codex account label</label>
+              <input id="codex-label" value={codexLabel} onChange={(event) => setCodexLabel(event.target.value)} autoComplete="off" disabled={accountActionPending} />
+              <button type="submit" disabled={accountActionPending || !codexLabel}>Import existing Codex login</button>
+              <p>Imports the existing Codex login from the selected runtime; it does not start a sign-in.</p>
+            </form>
+            {discoveredAccounts && discoveredAccounts.length > 0 && !discoveredAccounts.some((item) => matches([item.key, item.provider, item.label, item.status])) && <p>No accounts match the search.</p>}
+            {discoveredAccounts && discoveredAccounts.length > 0 && (
+              <table>
+                <thead><tr><th>Account</th><th>Provider</th><th>Label</th><th>Token status</th><th>Actions</th></tr></thead>
+                <tbody>{discoveredAccounts.filter((item) => matches([item.key, item.provider, item.label, item.status])).map((item) => (
+                  <tr key={item.key}><td>{item.key}</td><td>{item.provider}</td><td>{item.label || 'Default'}</td><td>{item.status}</td><td className="row-actions">
+                    <button type="button" className="secondary" disabled={accountActionPending} onClick={() => setAccountPool(item, 'enable')}>Enable</button>
+                    <button type="button" className="secondary" disabled={accountActionPending} onClick={() => setAccountPool(item, 'disable')}>Disable</button>
+                    <button type="button" className="danger" disabled={accountActionPending} onClick={() => removeAccount(item)}>Remove</button>
+                  </td></tr>
+                ))}</tbody>
+              </table>
+            )}
+          </section>
           <InventoryTable
-            title="Users & accounts"
+            title="Local account notes (not synchronized)"
             rows={inventory.accounts.filter((item) => matches([item.name, item.provider, item.status, item.role]))}
             empty={tableEmpty}
             columns={['Name', 'Provider', 'Role', 'Status']}
@@ -519,11 +874,12 @@ function App() {
             onEdit={(item) => openEditor('account', item.id)}
             onDelete={(item) => deleteRecord('account', item.id, item.name)}
           />
+          </>
         )}
 
         {activeView === 'keys' && (
           <InventoryTable
-            title="API key references"
+            title="Local key notes (not synchronized)"
             rows={inventory.keys.filter((item) => matches([item.name, item.provider, item.environmentVariable, item.status]))}
             empty={tableEmpty}
             columns={['Name', 'Provider', 'Environment reference', 'Status']}
@@ -535,8 +891,23 @@ function App() {
         )}
 
         {activeView === 'providers' && (
+          <>
+          <section className="inventory-view">
+            <h2>Providers listed by NeuroLink setup</h2>
+            <p>This list may not include every supported provider. It does not show configured connections.</p>
+            <p role="status">{providerStatus}</p>
+            {discoveredProviders && discoveredProviders.length > 0 && !discoveredProviders.some((item) => matches([item.id, item.name])) && <p>No providers match the search.</p>}
+            {discoveredProviders && discoveredProviders.length > 0 && (
+              <table>
+                <thead><tr><th>Provider</th><th>Identifier</th></tr></thead>
+                <tbody>{discoveredProviders.filter((item) => matches([item.id, item.name])).map((item) => (
+                  <tr key={item.id}><td>{item.name}</td><td>{item.id}</td></tr>
+                ))}</tbody>
+              </table>
+            )}
+          </section>
           <InventoryTable
-            title="Providers"
+            title="Local provider notes (not synchronized)"
             rows={inventory.providers.filter((item) => matches([item.name, item.status, item.baseUrl, item.authReference]))}
             empty={tableEmpty}
             columns={['Name', 'Status', 'Base URL', 'Auth reference']}
@@ -545,11 +916,12 @@ function App() {
             onEdit={(item) => openEditor('provider', item.id)}
             onDelete={(item) => deleteRecord('provider', item.id, item.name)}
           />
+          </>
         )}
 
         {activeView === 'connections' && (
           <InventoryTable
-            title="Connections"
+            title="Local connection notes (not synchronized)"
             rows={inventory.connections.filter((item) => matches([item.name, item.provider, item.endpoint, item.status]))}
             empty={tableEmpty}
             columns={['Name', 'Provider', 'Endpoint', 'Status']}
@@ -561,8 +933,22 @@ function App() {
         )}
 
         {activeView === 'models' && (
+          <>
+          <section className="inventory-view">
+            <h2>NeuroLink model registry (read-only)</h2>
+            <p role="status">{modelStatus}</p>
+            {discoveredModels && discoveredModels.length > 0 && !discoveredModels.some((item) => matches([item.id, item.name, item.provider, ...item.aliases])) && <p>No models match the search.</p>}
+            {discoveredModels && discoveredModels.length > 0 && (
+              <table>
+                <thead><tr><th>Model</th><th>Provider</th><th>Identifier</th><th>Aliases</th></tr></thead>
+                <tbody>{discoveredModels.filter((item) => matches([item.id, item.name, item.provider, ...item.aliases])).map((item) => (
+                  <tr key={`${item.provider}:${item.id}`}><td>{item.name}</td><td>{item.provider}</td><td>{item.id}</td><td>{item.aliases.join(', ') || 'None'}</td></tr>
+                ))}</tbody>
+              </table>
+            )}
+          </section>
           <InventoryTable
-            title="Models"
+            title="Local model notes (not synchronized)"
             rows={inventory.models.filter((item) => matches([item.name, item.provider, item.alias, item.enabled ? 'enabled' : 'disabled']))}
             empty={tableEmpty}
             columns={['Name', 'Provider', 'Alias', 'Enabled']}
@@ -571,10 +957,12 @@ function App() {
             onEdit={(item) => openEditor('model', item.id)}
             onDelete={(item) => deleteRecord('model', item.id, item.name)}
           />
+          </>
         )}
 
         {activeView === 'logs' && (
           <div className="logs-view">
+            <p role="status">{logExportStatus}</p>
             {filteredLogs.length === 0 ? <p className="empty">{tableEmpty}</p> : (
               <table>
                 <thead><tr><th>Time</th><th>Runtime</th><th>Category</th><th>Status</th><th>Message</th><th>Exit</th></tr></thead>
@@ -592,13 +980,14 @@ function App() {
               <label htmlFor="arguments">Arguments and options</label>
               <textarea id="arguments" value={argumentText} onChange={(event) => setArgumentText(event.target.value)} spellCheck={false} />
               <div className="actions">
-                <button type="button" onClick={runAdvanced} disabled={status === 'Running'}>Run</button>
-                <button type="button" className="danger" onClick={cancel} disabled={!sessionId}>Cancel</button>
+                <button type="button" onClick={runAdvanced} disabled={processRunning}>Run</button>
+                <button type="button" className="danger" onClick={cancel} disabled={!sessionId || cancelPending}>Cancel</button>
               </div>
+              <p>Prompts without a line break may not appear. Cancellation may leave subprocesses running, especially on Windows.</p>
               {sessionId && (
                 <div className="interactive-input">
                   <label htmlFor="stdin">Interactive response</label>
-                  <input id="stdin" value={stdinText} onChange={(event) => setStdinText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') sendInput() }} />
+                  <input id="stdin" type="password" value={stdinText} onChange={(event) => setStdinText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') sendInput() }} />
                   <button type="button" className="secondary" onClick={sendInput}>Send</button>
                 </div>
               )}
@@ -613,9 +1002,16 @@ function App() {
 
       {editorKind && (
         <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setEditorKind(null) }}>
-          <section className="dialog" role="dialog" aria-modal="true" aria-label={`${editorId ? 'Edit' : 'Create'} ${editorKind}`}>
-            <h2>{editorId ? 'Edit' : 'Create'} {editorKind}</h2>
-            {editorKind === 'key' && <p className="secret-note">Only environment-variable references are stored. Never enter a secret value.</p>}
+          <section className="dialog" ref={editorDialog} role="dialog" aria-modal="true" aria-label={`${editorId ? 'Edit' : 'Create'} local ${editorKind} note`} onKeyDown={(event) => {
+            if (event.key === 'Escape') { setEditorKind(null); return }
+            if (event.key !== 'Tab') return
+            const focusable = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled)')]
+            if (!focusable.length) return
+            if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable[focusable.length - 1].focus() }
+            else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0].focus() }
+          }}>
+            <h2>{editorId ? 'Edit' : 'Create'} local {editorKind} note</h2>
+            <p className="secret-note">Local notes are stored unencrypted on this device. Never enter secret values; use references instead.</p>
             {Object.entries(editor).map(([name, value]) => (
               <label key={name}>
                 <span>{name.replace(/([A-Z])/g, ' $1').replace(/^./, (letter) => letter.toUpperCase())}</span>
@@ -655,14 +1051,14 @@ interface InventoryTableProps<T extends { id: string }> {
 function InventoryTable<T extends { id: string }>({ title, rows, empty, columns, render, onAdd, onEdit, onDelete }: InventoryTableProps<T>) {
   return (
     <div className="inventory-view">
-      <div className="inventory-heading"><h2>{title}</h2><button type="button" onClick={onAdd}>Create</button></div>
+      <div className="inventory-heading"><h2>{title}</h2><button type="button" onClick={onAdd}>Create note</button></div>
       {rows.length === 0 ? <p className="empty">{empty}</p> : (
         <table>
           <thead><tr>{columns.map((column) => <th key={column}>{column}</th>)}<th>Actions</th></tr></thead>
           <tbody>{rows.map((item) => (
             <tr key={item.id}>
               {render(item).map((value, index) => <td key={columns[index]}>{value}</td>)}
-              <td className="row-actions"><button type="button" className="secondary" onClick={() => onEdit(item)}>Edit</button><button type="button" className="danger" onClick={() => onDelete(item)}>Delete</button></td>
+              <td className="row-actions"><button type="button" className="secondary" onClick={() => onEdit(item)}>Edit note</button><button type="button" className="danger" onClick={() => onDelete(item)}>Delete note</button></td>
             </tr>
           ))}</tbody>
         </table>

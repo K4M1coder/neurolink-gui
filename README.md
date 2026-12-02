@@ -23,16 +23,24 @@ Set `NEUROLINK_EXECUTABLE` to a custom executable path when needed.
 
 ## Desktop management
 
-The GUI provides typed inventory screens for users/auth accounts, key
-references, providers, connections, and models. Records can be searched,
-created, edited, and deleted with destructive-action confirmation.
+The GUI discovers providers, models and authenticated accounts from the
+selected NeuroLink runtime. The provider list comes from `setup --list` and
+may not include every supported provider. An existing Codex login can be imported and
+discovered accounts can be removed, enabled or disabled in the proxy pool
+after confirmation. The account list does not expose proxy-pool status;
+token status must not be interpreted as pool status. Account labels with
+shell metacharacters cannot currently be used for these actions. Provider and
+model lists are read-only. The separate local
+inventory contains notes only: editing them does not configure NeuroLink.
 
-The Configuration view discovers NeuroLink YAML/JSON files, supports explicit
-native or WSL paths, validates JSON/YAML, imports and exports files, creates a
-timestamped backup, and saves atomically.
+The Configuration view can discover and open configuration files, validate
+JSON/YAML and export their contents. Windows and WSL saves are disabled
+because secure file permissions and conflict handling are not yet established.
+Treat configuration files and raw exports as sensitive.
 
-The Logs view stores bounded, redacted activity records locally and supports
-status filtering, text search, detail review, clearing, and JSON export.
+The Logs view stores bounded activity records locally and supports status
+filtering, search, clearing, and JSON export. Existing logs from earlier
+versions remain separately stored and are not included in the new log view.
 
 The Execute view remains available for dynamic commands, interactive stdin,
 streaming output, and process cancellation.
@@ -52,6 +60,10 @@ npm exec --yes pnpm@10 -- test
 npm exec --yes pnpm@10 -- lint
 npm exec --yes pnpm@10 -- build
 ```
+
+Application builds, direct `vite build` and standalone Cargo builds require
+Syft 1.34.1 and generate CycloneDX SBOMs; standalone Cargo builds also require
+Node.js. See [Build SBOMs](docs/sbom.md) for output locations and limitations.
 
 The Rust process runner is under `src-tauri/src/lib.rs`. The GUI passes
 arguments as a process array and never evaluates command text in a shell.

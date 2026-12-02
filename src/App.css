@@ -22,14 +22,14 @@ input, select { height: 38px; padding: 0 10px; }
 textarea { min-height: 112px; resize: vertical; padding: 12px; line-height: 1.5; }
 input:focus, select:focus, textarea:focus { border-color: #806cff; box-shadow: 0 0 0 3px rgba(128,108,255,.14); }
 
-button { border: 0; border-radius: 8px; height: 38px; padding: 0 16px; background: #806cff; color: white; font-weight: 700; cursor: pointer; }
+button { border: 0; border-radius: 8px; min-height: 38px; padding: 0 16px; background: #6551d2; color: white; font-weight: 700; cursor: pointer; }
 button.secondary { background: #25304a; margin-bottom: 8px; }
 button.danger { background: #55283a; }
 button:disabled { opacity: .45; cursor: not-allowed; }
 
 .view-nav { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 10px; }
 .view-nav button { width: 100%; height: 36px; text-align: left; background: transparent; color: #aab5c8; font-weight: 600; }
-.view-nav button.active { background: #806cff; color: white; }
+.view-nav button.active { background: #6551d2; color: white; }
 
 .management-view { padding: 20px 24px; border-bottom: 1px solid #25304a; }
 .management-card { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
@@ -69,13 +69,17 @@ pre { height: calc(100vh - 310px); min-height: 220px; margin: 0; overflow: auto;
   pre { height: 280px; }
 }
 
-.toolbar { min-height: 58px; display: flex; align-items: center; gap: 8px; padding: 10px 24px; border-bottom: 1px solid #25304a; }
+.toolbar { min-height: 58px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 24px; border-bottom: 1px solid #25304a; }
 .toolbar input { max-width: 320px; }
 .toolbar select { width: 160px; }
 .inventory-view, .logs-view, .config-view, .execute-view { flex: 1; min-height: 0; }
-.inventory-view { padding: 20px 24px; overflow: auto; }
+.inventory-view { flex: 0 0 auto; padding: 20px 24px; overflow-x: auto; }
 .inventory-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .inventory-heading h2 { margin: 0; }
+.account-import { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 16px 0; }
+.account-import label { flex-basis: 100%; }
+.account-import input { width: min(280px, 100%); }
+.account-import p { flex-basis: 100%; margin: 0; color: #aab5c8; font-size: 13px; }
 .inventory-view table, .logs-view table { width: 100%; border-collapse: collapse; background: #10172a; border: 1px solid #313d59; border-radius: 8px; overflow: hidden; }
 .inventory-view th, .inventory-view td, .logs-view th, .logs-view td { text-align: left; border-bottom: 1px solid #25304a; padding: 10px 12px; font-size: 13px; }
 .inventory-view th, .logs-view th { color: #aab5c8; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
@@ -94,7 +98,7 @@ pre { height: calc(100vh - 310px); min-height: 220px; margin: 0; overflow: auto;
 .config-controls button { margin: 0; }
 .config-status { min-height: 18px; color: #8491aa; font-size: 12px; }
 .config-editor { flex: 1; min-height: 420px; font-family: "Cascadia Code", Consolas, monospace; }
-.config-actions { display: flex; gap: 8px; margin-top: 10px; }
+.config-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .file-action { height: 38px; display: inline-flex; align-items: center; gap: 8px; margin: 0; border-radius: 8px; background: #25304a; color: #edf3ff; padding: 0 12px; cursor: pointer; }
 .file-action input { width: auto; height: auto; border: 0; background: transparent; color: #aab5c8; }
 .logs-view { padding: 20px 24px; overflow: auto; }
@@ -105,6 +109,9 @@ pre { height: calc(100vh - 310px); min-height: 220px; margin: 0; overflow: auto;
 .badge.failed { background: #55283a; color: #f6a0b2; }
 .badge.cancelled { background: #463818; color: #decb87; }
 .execute-view { display: flex; flex-direction: column; min-height: 0; }
+@media (max-width: 1150px) {
+  .config-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 760px) {
   .config-controls { grid-template-columns: 1fr; }
   .toolbar { flex-wrap: wrap; }

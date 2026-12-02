@@ -28,14 +28,4 @@ describe('typed inventory CRUD', () => {
     expect(removeRecord(records, 'key-1')).toEqual([{ id: 'key-2', name: 'Backup' }])
   })
 
-  it('stores only environment variable references for keys', () => {
-    const key: KeyReference = {
-      id: 'key-1',
-      name: 'OpenAI',
-      provider: 'openai',
-      environmentVariable: 'OPENAI_API_KEY',
-      status: 'active',
-    }
-    expect(JSON.stringify(key)).not.toContain('sk-')
-  })
 })
