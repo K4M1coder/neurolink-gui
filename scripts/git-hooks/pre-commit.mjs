@@ -13,6 +13,10 @@ function run(command, args) {
   return spawnSync(command, args, { stdio: 'inherit' }).status
 }
 
+function runPnpm(args) {
+  return run(npm, ['exec', '--yes', 'pnpm@10', '--', ...args])
+}
+
 let branch = ''
 try {
   branch = git(['symbolic-ref', '--short', 'HEAD'])
@@ -52,23 +56,23 @@ for (const pattern of secretPatterns) {
   }
 }
 
-const corepack = 'corepack'
+const npm = 'npm'
 const cargo = 'cargo'
 let status = 0
 
 if (/^release\//.test(branch)) {
-  status ||= run(corepack, ['pnpm', 'test'])
-  status ||= run(corepack, ['pnpm', 'lint'])
-  status ||= run(corepack, ['pnpm', 'build'])
-  status ||= run(corepack, ['pnpm', 'release:check'])
+  status ||= runPnpm(['test'])
+  status ||= runPnpm(['lint'])
+  status ||= runPnpm(['build'])
+  status ||= runPnpm(['release:check'])
   status ||= run(cargo, ['test', '--manifest-path', 'src-tauri/Cargo.toml'])
 } else if (/^hotfix\//.test(branch)) {
-  status ||= run(corepack, ['pnpm', 'test'])
-  status ||= run(corepack, ['pnpm', 'lint'])
+  status ||= runPnpm(['test'])
+  status ||= runPnpm(['lint'])
   status ||= run(cargo, ['test', '--manifest-path', 'src-tauri/Cargo.toml'])
 } else if (branch !== 'detached') {
-  status ||= run(corepack, ['pnpm', 'test'])
-  status ||= run(corepack, ['pnpm', 'lint'])
+  status ||= runPnpm(['test'])
+  status ||= runPnpm(['lint'])
   if (!/^docs\//.test(branch)) {
     status ||= run(cargo, ['check', '--manifest-path', 'src-tauri/Cargo.toml'])
   }
