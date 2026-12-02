@@ -21,20 +21,36 @@ npm install -g @juspay/neurolink
 
 Set `NEUROLINK_EXECUTABLE` to a custom executable path when needed.
 
+## Desktop management
+
+The GUI provides typed inventory screens for users/auth accounts, key
+references, providers, connections, and models. Records can be searched,
+created, edited, and deleted with destructive-action confirmation.
+
+The Configuration view discovers NeuroLink YAML/JSON files, supports explicit
+native or WSL paths, validates JSON/YAML, imports and exports files, creates a
+timestamped backup, and saves atomically.
+
+The Logs view stores bounded, redacted activity records locally and supports
+status filtering, text search, detail review, clearing, and JSON export.
+
+The Execute view remains available for dynamic commands, interactive stdin,
+streaming output, and process cancellation.
+
 ## Development
 
 ```bash
-corepack pnpm install
-corepack pnpm dev
-corepack pnpm tauri dev
+npm exec --yes pnpm@10 -- install
+npm exec --yes pnpm@10 -- dev
+npm exec --yes pnpm@10 -- tauri dev
 ```
 
 Run checks:
 
 ```bash
-corepack pnpm test
-corepack pnpm lint
-corepack pnpm build
+npm exec --yes pnpm@10 -- test
+npm exec --yes pnpm@10 -- lint
+npm exec --yes pnpm@10 -- build
 ```
 
 The Rust process runner is under `src-tauri/src/lib.rs`. The GUI passes
@@ -61,7 +77,7 @@ pnpm branch:new feature cli-runtime alice fix-stream-cancel
 Install local hooks:
 
 ```bash
-corepack pnpm prepare
+npm exec --yes pnpm@10 -- prepare
 python -m pre_commit install
 ```
 

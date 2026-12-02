@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Local environment inspection and NeuroLink npm install/update/uninstall management.
 - Dedicated Configuration, Providers, Authentication, Models, and Execute surfaces.
 - Interactive stdin bridge for CLI setup and authentication prompts.
+- Typed inventory tables and CRUD for users/accounts, key references,
+  providers, connections, and models.
+- Direct NeuroLink configuration discovery, editing, validation, backup,
+  import/export, and atomic save.
+- Persistent, searchable, redacted activity logs.
 
 ### Changed
 

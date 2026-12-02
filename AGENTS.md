@@ -74,20 +74,51 @@ pnpm branch:new feature cli-runtime alice fix-stream-cancel
 Direct commits to `main` are prohibited. Domain and owner are mandatory in
 feature, bugfix, refactor, and docs branches.
 
+## Root implementation policy
+
+- Apply KISS: prefer the smallest complete implementation that satisfies the
+  acceptance criterion.
+- Apply DRY: extract shared behavior only after repeated coherent use.
+- Apply YAGNI: do not add speculative providers, storage layers, plugins,
+  deployment targets, or abstractions before a specification requires them.
+- Apply SMART acceptance criteria: specific, measurable, achievable,
+  relevant, and completed before handoff.
+- Apply DDD: keep desktop-shell, cli-runtime, command-catalog, wsl-platform,
+  configuration-store, resource-inventory, activity-log, packaging, and
+  release concerns in separate boundaries.
+- Keep `specs/product.spec.md`, `specs/tasks.md`, and
+  `specs/checklist.md` synchronized with implementation.
+- Keep `CHANGELOG.md` synchronized under `Unreleased` for every user-visible
+  Added, Changed, Fixed, Removed, Deprecated, or Security change.
+
+## Commit policy
+
+- Stage coherent changes and create small domain-focused commits.
+- Use imperative Conventional Commit subjects, for example:
+  `feat(desktop-shell): add typed resource inventory`
+  `fix(cli-runtime): preserve WSL configuration paths`
+  `docs(governance): update completion specifications`
+- Append this trailer to every commit:
+  `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`
+- Run the repository pre-commit hook for every commit; never bypass it with
+  `--no-verify`.
+- Update `.agentic/session.json` after each implementation phase with exact
+  verification commands and results.
+
 ## Validation
 
 For normal work, run:
 
 ```bash
-pnpm test
-pnpm lint
-pnpm build
+npm exec --yes pnpm@10 -- test
+npm exec --yes pnpm@10 -- lint
+npm exec --yes pnpm@10 -- build
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
 For release branches, also run:
 
 ```bash
-pnpm tauri build --debug
-pnpm release:check
+npm exec --yes pnpm@10 -- tauri build --debug
+npm exec --yes pnpm@10 -- release:check
 ```

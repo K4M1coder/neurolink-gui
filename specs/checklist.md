@@ -16,3 +16,8 @@
 - [x] Provider setup/status and authentication workflows are visible.
 - [x] Model discovery and selection workflows are available.
 - [x] Secret-bearing output is absent from logs and persistence.
+- [x] Inventory entity create/edit/delete flows have focused tests.
+- [x] Config discovery and atomic save are tested for native and WSL runtimes.
+- [x] Config save rejects invalid JSON/YAML and creates a backup.
+- [x] Secret references are stored rather than plaintext secret values.
+- [x] Activity logs redact secrets and support search/filter/export/retention.

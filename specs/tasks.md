@@ -26,3 +26,10 @@
 - [x] Expose provider discovery, setup, status and authentication.
 - [x] Expose model list, search, best, resolve, compare and stats.
 - [x] Keep secrets out of persisted state, logs and UI output.
+- [x] Inventory surfaces provide searchable tables and CRUD for
+  users/accounts, API key references, providers, connections, and models.
+- [x] Direct configuration discovery, text/structured editing, validation,
+  backup, export, import, and atomic save are available.
+- [x] Activity logs persist locally with filters, details, export, clear, and
+  bounded retention.
+- [x] Unknown CLI capabilities remain discoverable in the advanced Execute view.

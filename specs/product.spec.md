@@ -45,3 +45,13 @@ runner; they are never joined into and evaluated as a shell command.
     workflows using the installed CLI as the source of truth.
 13. API keys, OAuth tokens, and other secret-shaped values are never persisted
     or displayed by the GUI.
+14. The GUI presents NeuroLink users/auth accounts, keys, providers,
+    connections, and models in searchable list/table views.
+15. Every inventory entity can be created, inspected, updated, and deleted
+    through typed GUI actions; destructive actions require confirmation.
+16. Configuration files can be discovered, opened, validated, edited, backed
+    up, and saved directly without requiring the CLI output view.
+17. Configuration writes are atomic and preserve native Windows, Linux, and
+    WSL paths.
+18. The GUI persists redacted structured activity logs and exposes search,
+    filtering, detail, export, and bounded retention.
