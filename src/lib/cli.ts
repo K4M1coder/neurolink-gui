@@ -70,7 +70,7 @@ export function parseTopLevelCommands(helpText: string): string[] {
     }
 
     if (!inCommandsSection) continue
-    const match = line.match(/^\s{2,}([a-z][a-z0-9-]*)(?:\s{2,}|$)/)
+    const match = line.match(/^\s{2,}(?:neurolink\s+)?([a-z][a-z0-9-]*)(?:\s{2,}|\s+(?:<|\[)|$)/)
     if (match) commands.add(match[1])
   }
 

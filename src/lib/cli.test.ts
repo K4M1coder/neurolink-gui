@@ -43,4 +43,9 @@ describe('CLI argument parsing', () => {
 
     expect(parseTopLevelCommands(help)).toEqual(['generate', 'stream', 'models'])
   })
+
+  it('parses the installed CLI help with neurolink-prefixed commands', () => {
+    const help = 'Commands:\n  neurolink generate [input]  Generate content\n  neurolink models <command>  Manage models\n\nOptions:\n  --help'
+    expect(parseTopLevelCommands(help)).toEqual(['generate', 'models'])
+  })
 })
