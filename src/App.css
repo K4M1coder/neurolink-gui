@@ -68,3 +68,47 @@ pre { height: calc(100vh - 310px); min-height: 220px; margin: 0; overflow: auto;
   .panels section { border-right: 0; border-bottom: 1px solid #25304a; }
   pre { height: 280px; }
 }
+
+.toolbar { min-height: 58px; display: flex; align-items: center; gap: 8px; padding: 10px 24px; border-bottom: 1px solid #25304a; }
+.toolbar input { max-width: 320px; }
+.toolbar select { width: 160px; }
+.inventory-view, .logs-view, .config-view, .execute-view { flex: 1; min-height: 0; }
+.inventory-view { padding: 20px 24px; overflow: auto; }
+.inventory-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.inventory-heading h2 { margin: 0; }
+.inventory-view table, .logs-view table { width: 100%; border-collapse: collapse; background: #10172a; border: 1px solid #313d59; border-radius: 8px; overflow: hidden; }
+.inventory-view th, .inventory-view td, .logs-view th, .logs-view td { text-align: left; border-bottom: 1px solid #25304a; padding: 10px 12px; font-size: 13px; }
+.inventory-view th, .logs-view th { color: #aab5c8; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+.inventory-view tr:last-child td, .logs-view tr:last-child td { border-bottom: 0; }
+.row-actions { display: flex; gap: 6px; }
+.row-actions button { height: 32px; }
+.empty { margin: 40px 0; color: #8491aa; text-align: center; }
+.dialog-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; background: rgba(4,7,16,.72); padding: 20px; }
+.dialog { width: min(520px, 100%); max-height: calc(100vh - 40px); overflow: auto; border: 1px solid #313d59; border-radius: 12px; background: #10172a; padding: 20px; box-shadow: 0 24px 80px rgba(0,0,0,.45); }
+.dialog h2 { margin: 0 0 16px; }
+.dialog label { display: grid; gap: 6px; margin: 10px 0; color: #aab5c8; font-size: 12px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.secret-note { border: 1px solid #5c4a21; border-radius: 8px; background: #241e12; color: #dccb91; padding: 10px; font-size: 12px; }
+.config-view { padding: 20px 24px; display: flex; flex-direction: column; min-height: 0; }
+.config-controls { display: grid; grid-template-columns: auto minmax(180px,.7fr) minmax(220px,1fr) auto auto; gap: 8px; }
+.config-controls button { margin: 0; }
+.config-status { min-height: 18px; color: #8491aa; font-size: 12px; }
+.config-editor { flex: 1; min-height: 420px; font-family: "Cascadia Code", Consolas, monospace; }
+.config-actions { display: flex; gap: 8px; margin-top: 10px; }
+.file-action { height: 38px; display: inline-flex; align-items: center; gap: 8px; margin: 0; border-radius: 8px; background: #25304a; color: #edf3ff; padding: 0 12px; cursor: pointer; }
+.file-action input { width: auto; height: auto; border: 0; background: transparent; color: #aab5c8; }
+.logs-view { padding: 20px 24px; overflow: auto; }
+.log-message { max-width: 520px; overflow-wrap: anywhere; }
+.badge { display: inline-block; border-radius: 999px; padding: 4px 8px; font-size: 11px; background: #25304a; }
+.badge.running { background: #123c38; color: #72dcc9; }
+.badge.finished { background: #173a32; color: #72dcc9; }
+.badge.failed { background: #55283a; color: #f6a0b2; }
+.badge.cancelled { background: #463818; color: #decb87; }
+.execute-view { display: flex; flex-direction: column; min-height: 0; }
+@media (max-width: 760px) {
+  .config-controls { grid-template-columns: 1fr; }
+  .toolbar { flex-wrap: wrap; }
+  .toolbar input, .toolbar select { max-width: none; width: 100%; }
+  .inventory-view, .logs-view { overflow: auto; }
+  .inventory-view table, .logs-view table { min-width: 760px; }
+}
