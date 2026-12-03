@@ -114,6 +114,9 @@ from losing its update.
   no write request.
 - Fake CLI: two providers, empty result, failure, unrecognized format and
   unsupported actions; no failed action mutates inventory.
+- Overlapping provider and model discoveries for the same runtime must retain
+  the newest request's result and status even if an older request later
+  succeeds or fails.
 - Isolated config: create, read, modify and delete supported settings; restart
   and reread; external edit conflict; invalid data; failure preserving the
   original; distinct rapid backups and runtime isolation.

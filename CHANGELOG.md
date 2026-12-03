@@ -50,6 +50,8 @@ constitution.
 
 - Isolate Git version tests from inherited hook variables to prevent writes
   to another repository's configuration or index.
+- Keep newer provider and model discovery results when an older request
+  finishes later.
 - Resolve the WSL executable independently of the Windows executable.
 - Register process listeners before launching and consume both output streams.
 - Reject native configuration saves when the loaded content changed externally

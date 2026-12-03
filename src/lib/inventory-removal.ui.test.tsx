@@ -104,3 +104,51 @@ it('keeps configuration saving unavailable on Linux after opening a file', async
   await act(async () => { button('Save with backup').click() })
   expect(vi.mocked(invoke).mock.calls.some(([command]) => command === 'write_config')).toBe(false)
 })
+
+it.each([
+  ['Providers', 'Discover providers', 'discover_providers',
+    'NeuroLink Supported AI Providers\n│ New Provider │\n│ Setup: neurolink setup --provider new │',
+    'NeuroLink Supported AI Providers\n│ Old Provider │\n│ Setup: neurolink setup --provider old │',
+    'New Provider', 'Old Provider'],
+  ['Models', 'Load model registry', 'discover_models',
+    '[{"id":"new","name":"New Model","provider":"synthetic","aliases":[]}]',
+    '[{"id":"old","name":"Old Model","provider":"synthetic","aliases":[]}]',
+    'New Model', 'Old Model'],
+])('keeps the newest %s result when an older request succeeds', async (view, action, command, latest, old, latestName, oldName) => {
+  let resolveOld!: (value: string) => void
+  let calls = 0
+  vi.mocked(invoke).mockImplementation(async (name) => {
+    if (name !== command) throw new Error(`Unexpected synthetic IPC: ${name}`)
+    calls += 1
+    return calls === 1 ? new Promise<string>((resolve) => { resolveOld = resolve }) : latest
+  })
+  await act(async () => { button(view).click() })
+  await act(async () => { button(action).click() })
+  await act(async () => { button(action).click() })
+  expect(container.textContent).toContain(latestName)
+  await act(async () => { resolveOld(old) })
+  expect(container.textContent).toContain(latestName)
+  expect(container.textContent).not.toContain(oldName)
+})
+
+it.each([
+  ['Providers', 'Discover providers', 'discover_providers',
+    'NeuroLink Supported AI Providers\n│ New Provider │\n│ Setup: neurolink setup --provider new │', 'New Provider'],
+  ['Models', 'Load model registry', 'discover_models',
+    '[{"id":"new","name":"New Model","provider":"synthetic","aliases":[]}]', 'New Model'],
+])('keeps the newest %s result when an older request fails', async (view, action, command, latest, latestName) => {
+  let rejectOld!: (error: Error) => void
+  let calls = 0
+  vi.mocked(invoke).mockImplementation(async (name) => {
+    if (name !== command) throw new Error(`Unexpected synthetic IPC: ${name}`)
+    calls += 1
+    return calls === 1 ? new Promise<string>((_, reject) => { rejectOld = reject }) : latest
+  })
+  await act(async () => { button(view).click() })
+  await act(async () => { button(action).click() })
+  await act(async () => { button(action).click() })
+  expect(container.textContent).toContain(latestName)
+  await act(async () => { rejectOld(new Error('older synthetic failure')) })
+  expect(container.textContent).toContain(latestName)
+  expect(container.textContent).not.toContain('older synthetic failure')
+})

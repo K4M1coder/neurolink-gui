@@ -88,6 +88,8 @@ function App() {
   const [discoveredAccounts, setDiscoveredAccounts] = useState<DiscoveredAccount[] | null>(null)
   const [accountStatus, setAccountStatus] = useState('Sync accounts for the selected runtime.')
   const accountRequest = useRef(0)
+  const providerRequest = useRef(0)
+  const modelRequest = useRef(0)
   const providerContext = useRef(0)
   const [logFilter, setLogFilter] = useState<'all' | ActivityLog['status']>('all')
   const [logExportStatus, setLogExportStatus] = useState('')
@@ -132,17 +134,18 @@ function App() {
 
   const discoverProviders = async () => {
     const context = providerContext.current
+    const requestId = ++providerRequest.current
     setProviderStatus('Discovering providers…')
     try {
       const output = await invoke<string>('discover_providers', {
         request: { executable: null, args: [], cwd: cwd || null, distro: distro || null },
       })
       const providers = parseProviderList(output)
-      if (providerContext.current !== context) return
+      if (providerContext.current !== context || providerRequest.current !== requestId) return
       setDiscoveredProviders(providers)
       setProviderStatus(providers.length ? `${providers.length} providers discovered.` : 'No providers returned.')
     } catch (error) {
-      if (providerContext.current !== context) return
+      if (providerContext.current !== context || providerRequest.current !== requestId) return
       setDiscoveredProviders(null)
       setProviderStatus(`Provider discovery failed: ${redactPreview(String(error))}`)
     }
@@ -150,17 +153,18 @@ function App() {
 
   const discoverModels = async () => {
     const context = providerContext.current
+    const requestId = ++modelRequest.current
     setModelStatus('Loading models…')
     try {
       const output = await invoke<string>('discover_models', {
         request: { executable: null, args: [], cwd: cwd || null, distro: distro || null },
       })
       const models = parseModelRegistry(output)
-      if (providerContext.current !== context) return
+      if (providerContext.current !== context || modelRequest.current !== requestId) return
       setDiscoveredModels(models)
       setModelStatus(models.length ? `${models.length} models discovered.` : 'No models returned.')
     } catch (error) {
-      if (providerContext.current !== context) return
+      if (providerContext.current !== context || modelRequest.current !== requestId) return
       setDiscoveredModels(null)
       setModelStatus(`Model discovery failed: ${redactPreview(String(error))}`)
     }
