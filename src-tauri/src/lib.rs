@@ -312,6 +312,14 @@ fn write_native_config_checked(target: &Path, content: &str, expected: &str) -> 
     Ok(backup_path.to_string_lossy().into_owned())
 }
 
+fn native_config_write_error(os: &str) -> Option<&'static str> {
+    match os {
+        "windows" => Some("Windows configuration writes are unavailable until ACL preservation is supported"),
+        "linux" => Some("Linux configuration writes are unavailable until safe conflict handling is supported"),
+        _ => Some("Configuration writes are unavailable on this platform"),
+    }
+}
+
 #[tauri::command]
 fn write_config(request: ConfigRequest) -> Result<ConfigWriteResult, String> {
     let path = request.path.clone().ok_or_else(|| "A configuration path is required".to_string())?;
@@ -321,8 +329,8 @@ fn write_config(request: ConfigRequest) -> Result<ConfigWriteResult, String> {
     if request.distro.is_some() {
         return Err("WSL configuration writes are unavailable until safe conflict handling is supported".to_string());
     }
-    if cfg!(windows) {
-        return Err("Windows configuration writes are unavailable until ACL preservation is supported".to_string());
+    if let Some(error) = native_config_write_error(std::env::consts::OS) {
+        return Err(error.to_string());
     }
     let expected = request.expected_content.ok_or_else(|| "Load the configuration before saving".to_string())?;
     let backup_path = Some(write_native_config_checked(Path::new(&path), &content, &expected)?);
@@ -1227,6 +1235,36 @@ mod tests {
         });
 
         assert!(result.err().unwrap().contains("Windows configuration writes are unavailable"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn native_config_write_policy_refuses_linux_and_windows() {
+        assert!(super::native_config_write_error("linux").unwrap().contains("Linux configuration writes are unavailable"));
+        assert!(super::native_config_write_error("windows").unwrap().contains("Windows configuration writes are unavailable"));
+        assert!(super::native_config_write_error("other").unwrap().contains("unavailable"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn refuses_linux_config_writes_without_touching_original_or_creating_backups() {
+        let directory = std::env::temp_dir().join(format!("neurolink-gui-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("config.json");
+        let original = "{\"synthetic_secret\":\"original\"}";
+        std::fs::write(&path, original).unwrap();
+
+        let result = super::write_config(super::ConfigRequest {
+            path: Some(path.to_string_lossy().into_owned()),
+            distro: None,
+            content: Some("{\"synthetic_secret\":\"replacement\"}".to_string()),
+            expected_content: Some(original.to_string()),
+            cwd: None,
+        });
+
+        assert!(result.err().unwrap().contains("Linux configuration writes are unavailable"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
         std::fs::remove_dir_all(directory).unwrap();
