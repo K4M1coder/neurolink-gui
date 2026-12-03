@@ -5,33 +5,7 @@ export interface DiscoveredAccount {
   status: string
 }
 
-export function codexImportArguments(label: string): string[] {
-  if (!/^[a-zA-Z0-9._@+-]{1,200}$/.test(label)) {
-    throw new Error('Use 1-200 letters, digits, dots, underscores, @, + or hyphens for the label')
-  }
-  return ['auth', 'login', 'codex', `--label=${label}`]
-}
-
-function validateAccountIdentity(account: DiscoveredAccount): void {
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(account.provider) ||
-      !/^[a-zA-Z0-9._:@+-]+$/.test(account.key) ||
-      (account.key !== account.provider && !account.key.startsWith(`${account.provider}:`)) ||
-      account.key === `${account.provider}:`) {
-    throw new Error('Account identity is unsupported for a safe action; use the NeuroLink CLI directly')
-  }
-}
-
-export function accountRemovalArguments(account: DiscoveredAccount): string[] {
-  validateAccountIdentity(account)
-  return account.key === account.provider
-    ? ['auth', 'remove', account.provider]
-    : ['auth', 'remove', account.provider, `--account=${account.key}`]
-}
-
-export function accountPoolArguments(account: DiscoveredAccount, action: 'enable' | 'disable'): string[] {
-  validateAccountIdentity(account)
-  return ['auth', action, account.key]
-}
+export const ACCOUNT_CHANGES_UNAVAILABLE = 'Account changes are unavailable: NeuroLink 13.20.2 tokenStore.js uses a best-effort lock and can continue without a lock after a timeout or error. Concurrent external writers can cause lost updates. Account discovery remains read-only.'
 
 export function parseAccounts(text: string): DiscoveredAccount[] {
   const parsed: unknown = JSON.parse(text)

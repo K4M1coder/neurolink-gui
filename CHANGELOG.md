@@ -21,11 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Direct NeuroLink configuration discovery and advanced text editing.
 - Persistent, searchable activity logs.
 - Provider, model and account discovery from the selected NeuroLink runtime.
-- Confirmed removal of discovered NeuroLink accounts through the selected
-  runtime; local notes remain separate.
-- Import an existing Codex login into the selected runtime's account pool.
-- Enable or disable an individual discovered account in the proxy pool after
-  confirmation; the account's credentials are retained.
+- Account removal, Codex login import, and proxy-pool enable/disable workflows
+  were added but are temporarily unavailable pending safe concurrency handling.
 - CycloneDX SBOMs for JavaScript and Rust dependencies in application builds
   and Tauri packages; Syft 1.34.1 is required.
 
@@ -70,6 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Disable Windows and WSL configuration saves until their file permission and
   conflict handling guarantees are implemented; raw configuration viewing,
   exporting and backup creation require warnings.
+- Disable account mutations in the dedicated interface until concurrent
+  external writes to NeuroLink's token store can be protected safely.
 - Remove the configuration-screen CLI reset and export shortcuts while their
   safe backup and secret handling are unverified.
 

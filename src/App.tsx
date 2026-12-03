@@ -8,7 +8,7 @@ import {
 } from './lib/cli'
 import { parseProviderList, type DiscoveredProvider } from './lib/providers'
 import { parseModelRegistry, type DiscoveredModel } from './lib/models'
-import { accountPoolArguments, accountRemovalArguments, codexImportArguments, parseAccounts, type DiscoveredAccount } from './lib/accounts'
+import { ACCOUNT_CHANGES_UNAVAILABLE, parseAccounts, type DiscoveredAccount } from './lib/accounts'
 import { cancelWhenReady, createProcessGate, processOutcome, runCli, sendProcessInput } from './lib/process'
 import { clearActivityLogs, processLogMessage, safeLogExport } from './lib/logs'
 import {
@@ -113,9 +113,6 @@ function App() {
   const [modelStatus, setModelStatus] = useState('Load models for the selected runtime.')
   const [discoveredAccounts, setDiscoveredAccounts] = useState<DiscoveredAccount[] | null>(null)
   const [accountStatus, setAccountStatus] = useState('Sync accounts for the selected runtime.')
-  const [accountActionPending, setAccountActionPending] = useState(false)
-  const [codexLabel, setCodexLabel] = useState('')
-  const accountActionInProgress = useRef(false)
   const accountRequest = useRef(0)
   const providerContext = useRef(0)
   const [logFilter, setLogFilter] = useState<'all' | ActivityLog['status']>('all')
@@ -152,7 +149,7 @@ function App() {
   }, [editorKind])
 
   const updateContext = (nextDistro: string, nextCwd: string) => {
-    if (accountActionInProgress.current || configSaveInProgress.current) return
+    if (configSaveInProgress.current) return
     if (hasUnsavedConfig &&
         !window.confirm('Changing the runtime or working directory will discard unsaved configuration edits. Continue?')) return
     providerContext.current += 1
@@ -209,7 +206,7 @@ function App() {
     }
   }
 
-  const discoverAccounts = async (afterSuccess = '') => {
+  const discoverAccounts = async () => {
     const context = providerContext.current
     const requestId = ++accountRequest.current
     setAccountStatus('Loading accounts…')
@@ -220,7 +217,7 @@ function App() {
       const accounts = parseAccounts(output)
       if (providerContext.current !== context || accountRequest.current !== requestId) return
       setDiscoveredAccounts(accounts)
-      setAccountStatus(`${afterSuccess}${accounts.length ? `${accounts.length} accounts discovered.` : 'No authenticated accounts found.'}`)
+      setAccountStatus(accounts.length ? `${accounts.length} accounts discovered.` : 'No authenticated accounts found.')
     } catch (error) {
       if (providerContext.current !== context || accountRequest.current !== requestId) return
       setDiscoveredAccounts(null)
@@ -231,76 +228,13 @@ function App() {
   const accountRuntime = distro ? `WSL distribution ${distro}` : environment?.runtime === 'linux' ? 'native Linux' : environment?.runtime === 'windows' ? 'native Windows' : 'the native runtime'
   const accountTarget = `${accountRuntime}${cwd ? ` (working directory: ${cwd})` : ''}`
 
-  const removeAccount = (account: DiscoveredAccount) => {
-    if (accountActionInProgress.current) return
-    let args: string[]
-    try {
-      args = accountRemovalArguments(account)
-    } catch (error) {
-      setAccountStatus(String(error))
-      return
-    }
-    if (!window.confirm(`Remove the NeuroLink account "${account.key}" and its stored credentials from ${accountTarget}? This cannot be undone.`)) return
-    void runAccountAction(args, 'remove')
+  const blockAccountChanges = () => {
+    setAccountStatus(ACCOUNT_CHANGES_UNAVAILABLE)
   }
 
   const importCodexAccount = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (accountActionInProgress.current) return
-    let args: string[]
-    try {
-      args = codexImportArguments(codexLabel)
-    } catch (error) {
-      setAccountStatus(String(error))
-      return
-    }
-    if (!window.confirm(`Import the existing Codex login into NeuroLink on ${accountTarget} as "${codexLabel}"? This stores credentials and may refresh an existing matching account.`)) return
-    void runAccountAction(args, 'import')
-  }
-
-  const setAccountPool = (account: DiscoveredAccount, action: 'enable' | 'disable') => {
-    if (accountActionInProgress.current) return
-    let args: string[]
-    try {
-      args = accountPoolArguments(account, action)
-    } catch (error) {
-      setAccountStatus(String(error))
-      return
-    }
-    const effect = action === 'disable' ? 'take it out of the proxy pool without deleting credentials' : 'allow it in the proxy pool again'
-    if (!window.confirm(`${action === 'disable' ? 'Disable' : 'Enable'} "${account.key}" on ${accountTarget}? This will ${effect}.`)) return
-    void runAccountAction(args, action)
-  }
-
-  const runAccountAction = async (args: string[], action: 'remove' | 'import' | 'enable' | 'disable') => {
-    const labels = {
-      remove: { progress: 'Removing account…', success: 'NeuroLink account removed.', failure: 'Account removal failed or its result is unavailable. Refresh the account list before retrying.' },
-      import: { progress: 'Importing Codex account…', success: 'Codex account imported.', failure: 'Codex import failed or its result is unavailable. Refresh the account list before retrying.' },
-      enable: { progress: 'Enabling account…', success: 'Account enabled for the proxy pool.', failure: 'Account enable failed or its result is unavailable. Refresh the account list before retrying.' },
-      disable: { progress: 'Disabling account…', success: 'Account disabled for the proxy pool.', failure: 'Account disable failed or its result is unavailable. Refresh the account list before retrying.' },
-    }[action]
-    const context = providerContext.current
-    const id = crypto.randomUUID()
-    accountActionInProgress.current = true
-    accountRequest.current += 1
-    setAccountActionPending(true)
-    setAccountStatus(labels.progress)
-    try {
-      const result = await runCli(id, { executable: null, args, cwd: cwd || null, distro: distro || null })
-      if (processOutcome(result) !== 'finished') {
-        throw new Error('Account action failed')
-      }
-      appendLog('system', 'finished', labels.success)
-      if (providerContext.current === context) await discoverAccounts(`${labels.success} `)
-    } catch {
-      appendLog('system', 'failed', labels.failure)
-      if (providerContext.current === context) {
-        setAccountStatus(labels.failure)
-      }
-    } finally {
-      accountActionInProgress.current = false
-      setAccountActionPending(false)
-    }
+    blockAccountChanges()
   }
 
   useEffect(() => {
@@ -702,9 +636,9 @@ function App() {
           ))}
         </nav>
         <label htmlFor="distro">WSL distribution</label>
-        <input id="distro" value={distro} onChange={(event) => updateContext(event.target.value, cwd)} placeholder="Windows native (leave empty)" disabled={accountActionPending || configSaving} />
+        <input id="distro" value={distro} onChange={(event) => updateContext(event.target.value, cwd)} placeholder="Windows native (leave empty)" disabled={configSaving} />
         <label htmlFor="cwd">Working directory</label>
-        <input id="cwd" value={cwd} onChange={(event) => updateContext(distro, event.target.value)} placeholder="Optional" disabled={accountActionPending || configSaving} />
+        <input id="cwd" value={cwd} onChange={(event) => updateContext(distro, event.target.value)} placeholder="Optional" disabled={configSaving} />
         <label htmlFor="command">Advanced command</label>
         <select id="command" value={command} onChange={(event) => setCommand(event.target.value)}>
           {(commands.length ? commands : [command]).map((item) => <option key={item} value={item}>{item}</option>)}
@@ -723,7 +657,7 @@ function App() {
           )}
           {activeView === 'accounts' && (
             <>
-              <button type="button" className="secondary" onClick={() => void discoverAccounts()} disabled={accountActionPending}>Sync accounts</button>
+              <button type="button" className="secondary" onClick={() => void discoverAccounts()}>Sync accounts</button>
               <button type="button" className="secondary" disabled={processRunning} onClick={() => runInvocation('auth', ['status'], 'process')}>Check status</button>
             </>
           )}
@@ -842,13 +776,15 @@ function App() {
           <>
           <section className="inventory-view">
             <h2>Authenticated NeuroLink accounts</h2>
+            <p>Source: {accountTarget} (read-only discovery).</p>
+            <p id="account-write-limitation">{ACCOUNT_CHANGES_UNAVAILABLE}</p>
+            <p>The advanced command runner is separate: it can still change accounts and does not provide protection against concurrent external writers.</p>
             <p role="status">{accountStatus}</p>
             <p>Token status does not indicate whether an account is enabled in the proxy pool. Pool status is not available in the account list.</p>
-            <form className="account-import" onSubmit={importCodexAccount}>
+            <form className="account-import" onSubmit={importCodexAccount} aria-describedby="account-write-limitation">
               <label htmlFor="codex-label">Codex account label</label>
-              <input id="codex-label" value={codexLabel} onChange={(event) => setCodexLabel(event.target.value)} autoComplete="off" disabled={accountActionPending} />
-              <button type="submit" disabled={accountActionPending || !codexLabel}>Import existing Codex login</button>
-              <p>Imports the existing Codex login from the selected runtime; it does not start a sign-in.</p>
+              <input id="codex-label" autoComplete="off" disabled aria-describedby="account-write-limitation" />
+              <button type="submit" disabled>Import existing Codex login (unavailable)</button>
             </form>
             {discoveredAccounts && discoveredAccounts.length > 0 && !discoveredAccounts.some((item) => matches([item.key, item.provider, item.label, item.status])) && <p>No accounts match the search.</p>}
             {discoveredAccounts && discoveredAccounts.length > 0 && (
@@ -856,9 +792,9 @@ function App() {
                 <thead><tr><th>Account</th><th>Provider</th><th>Label</th><th>Token status</th><th>Actions</th></tr></thead>
                 <tbody>{discoveredAccounts.filter((item) => matches([item.key, item.provider, item.label, item.status])).map((item) => (
                   <tr key={item.key}><td>{item.key}</td><td>{item.provider}</td><td>{item.label || 'Default'}</td><td>{item.status}</td><td className="row-actions">
-                    <button type="button" className="secondary" disabled={accountActionPending} onClick={() => setAccountPool(item, 'enable')}>Enable</button>
-                    <button type="button" className="secondary" disabled={accountActionPending} onClick={() => setAccountPool(item, 'disable')}>Disable</button>
-                    <button type="button" className="danger" disabled={accountActionPending} onClick={() => removeAccount(item)}>Remove</button>
+                    <button type="button" className="secondary" disabled aria-describedby="account-write-limitation" onClick={blockAccountChanges}>Enable</button>
+                    <button type="button" className="secondary" disabled aria-describedby="account-write-limitation" onClick={blockAccountChanges}>Disable</button>
+                    <button type="button" className="danger" disabled aria-describedby="account-write-limitation" onClick={blockAccountChanges}>Remove</button>
                   </td></tr>
                 ))}</tbody>
               </table>

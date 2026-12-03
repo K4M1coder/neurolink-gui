@@ -26,13 +26,15 @@ promise about other versions or WSL installations:
 | MCP | List, add and remove servers | The observed add registers in memory; persistence across invocations was not established. |
 | Configuration | Show, validate, export, init and reset | No generic set or delete command was found. Safe direct file writes require separate platform guarantees. |
 
-Account removal and Codex login import have additionally been exercised
-against synthetic, isolated native NeuroLink stores. Account proxy-pool
-enable/disable operations must target one selected account, require explicit
-confirmation, preserve other accounts and refresh discovery after success.
+Account removal, Codex login import and proxy-pool enable/disable have been
+exercised against synthetic, isolated native NeuroLink stores.
 NeuroLink 13.20.2 uses a best-effort token-store lock that can proceed without
 a lock after a timeout or certain errors. Concurrent external writes are not
 protected by the GUI's in-process action guard and may cause lost updates.
+Until a protection against external concurrent writers is established,
+account import, removal, enabling and disabling are unavailable in the GUI.
+Account discovery remains available; the advanced command runner is not
+covered by this restriction.
 Token status must not be presented as proxy-pool status, which the observed
 JSON account list does not expose. Other operations require isolated
 runtime tests before their effects are exposed as verified mutations.
@@ -113,9 +115,12 @@ are handled.
   deleting unrelated data, reports partial failures, and leaves data intact
   when confirmation is declined. Sending process input clears only the
   submitted text after success and preserves text entered while sending.
-- Account enable/disable: isolated synthetic accounts retain their credentials,
-  affect only the selected account across separate CLI invocations, and
-  reject unsafe or mismatched identities.
+- When re-enabled, account enable/disable must retain credentials, affect only
+  the selected identity across separate CLI invocations and require explicit
+  confirmation.
+- Account mutation requests through the dedicated controls are refused before
+  starting a CLI process while external concurrent writes are not protected;
+  the controls explain the limitation and discovery remains available.
 - UI: provider-to-connection workflow, required-field errors, destructive
   confirmation, keyboard focus and accessible status.
 - Build: a clean frontend build and a Tauri package build generate valid SBOM

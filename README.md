@@ -25,11 +25,12 @@ Set `NEUROLINK_EXECUTABLE` to a custom executable path when needed.
 
 The GUI discovers providers, models and authenticated accounts from the
 selected NeuroLink runtime. The provider list comes from `setup --list` and
-may not include every supported provider. An existing Codex login can be imported and
-discovered accounts can be removed, enabled or disabled in the proxy pool
-after confirmation. The account list does not expose proxy-pool status;
-token status must not be interpreted as pool status. Account labels with
-shell metacharacters cannot currently be used for these actions. Provider and
+may not include every supported provider. Account import, removal, enabling
+and disabling are temporarily unavailable in the dedicated interface:
+NeuroLink 13.20.2 may proceed without its token-store lock, risking lost
+updates from concurrent external writers. The advanced runner does not enforce
+this restriction. The account list does not expose proxy-pool status; token
+status must not be interpreted as pool status. Provider and
 model lists are read-only. The separate local
 inventory contains notes only: editing them does not configure NeuroLink.
 
