@@ -152,3 +152,58 @@ it.each([
   expect(container.textContent).toContain(latestName)
   expect(container.textContent).not.toContain('older synthetic failure')
 })
+
+it('keeps the latest environment when an older refresh finishes later', async () => {
+  let resolveOld!: (value: unknown) => void
+  let calls = 0
+  vi.mocked(invoke).mockImplementation(async (name) => {
+    if (name !== 'inspect_environment') throw new Error(`Unexpected synthetic IPC: ${name}`)
+    calls += 1
+    return calls === 1
+      ? new Promise((resolve) => { resolveOld = resolve })
+      : { runtime: 'windows', node: 'new-node', npm: null, neurolink: null, wsl_distributions: [] }
+  })
+  await act(async () => { button('Refresh').click() })
+  await act(async () => { button('Refresh').click() })
+  expect(container.textContent).toContain('new-node')
+  await act(async () => {
+    resolveOld({ runtime: 'windows', node: 'old-node', npm: null, neurolink: null, wsl_distributions: [] })
+  })
+  expect(container.textContent).toContain('new-node')
+  expect(container.textContent).not.toContain('old-node')
+})
+
+it('clears stale environment data when the latest refresh fails', async () => {
+  expect(container.textContent).toContain('synthetic')
+  vi.mocked(invoke).mockRejectedValue(new Error('synthetic inspection failure'))
+  await act(async () => { button('Refresh').click() })
+  expect(container.textContent).toContain('synthetic inspection failure')
+  expect(container.textContent).toContain('Unknown runtime')
+  expect(container.textContent).not.toContain('Not installed')
+  expect(button('Update').disabled).toBe(true)
+})
+
+it('does not show an old runtime inspection after changing distributions', async () => {
+  let resolveOld!: (value: unknown) => void
+  let calls = 0
+  vi.mocked(invoke).mockImplementation(async (name) => {
+    if (name === 'discover_cli') return 'Commands:\n  generate  Generate'
+    if (name !== 'inspect_environment') throw new Error(`Unexpected synthetic IPC: ${name}`)
+    calls += 1
+    return calls === 1
+      ? new Promise((resolve) => { resolveOld = resolve })
+      : { runtime: 'wsl', node: 'new-distro-node', npm: null, neurolink: null, wsl_distributions: [] }
+  })
+  await act(async () => { button('Refresh').click() })
+  const input = container.querySelector<HTMLInputElement>('#distro')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'SyntheticDistro')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(container.textContent).toContain('new-distro-node')
+  await act(async () => {
+    resolveOld({ runtime: 'windows', node: 'old-native-node', npm: null, neurolink: null, wsl_distributions: [] })
+  })
+  expect(container.textContent).toContain('new-distro-node')
+  expect(container.textContent).not.toContain('old-native-node')
+})

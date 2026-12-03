@@ -52,6 +52,8 @@ constitution.
   to another repository's configuration or index.
 - Keep newer provider and model discovery results when an older request
   finishes later.
+- Ignore stale environment inspections and clear outdated installation status
+  when the latest inspection fails.
 - Resolve the WSL executable independently of the Windows executable.
 - Register process listeners before launching and consume both output streams.
 - Reject native configuration saves when the loaded content changed externally

@@ -117,6 +117,9 @@ from losing its update.
 - Overlapping provider and model discoveries for the same runtime must retain
   the newest request's result and status even if an older request later
   succeeds or fails.
+- Overlapping environment inspections must show only the latest result;
+  a failed latest inspection clears the previous environment and displays
+  unknown rather than claiming that software is absent.
 - Isolated config: create, read, modify and delete supported settings; restart
   and reread; external edit conflict; invalid data; failure preserving the
   original; distinct rapid backups and runtime isolation.

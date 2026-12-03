@@ -56,6 +56,7 @@ function App() {
   const [logs, setLogs] = useState<ActivityLog[]>(loadLogs)
   const [environment, setEnvironment] = useState<EnvironmentStatus | null>(null)
   const [environmentStatus, setEnvironmentStatus] = useState('Checking local environment')
+  const environmentRequest = useRef(0)
   const [distro, setDistro] = useState('')
   const [cwd, setCwd] = useState('')
   const [command, setCommand] = useState('generate')
@@ -114,6 +115,11 @@ function App() {
   const updateContext = (nextDistro: string, nextCwd: string) => {
     if (hasUnsavedConfig &&
         !window.confirm('Changing the runtime or working directory will discard unsaved configuration edits. Continue?')) return
+    if (nextDistro !== distro) {
+      environmentRequest.current += 1
+      setEnvironment(null)
+      setEnvironmentStatus('Checking local environment')
+    }
     providerContext.current += 1
     accountRequest.current += 1
     configSelection.current += 1
@@ -220,30 +226,35 @@ function App() {
   }, [cwd, distro])
 
   const refreshEnvironment = async () => {
+    const requestId = ++environmentRequest.current
     setEnvironmentStatus('Checking local environment')
     try {
       const result = await invoke<EnvironmentStatus>('inspect_environment', {
         request: { distro: distro || null },
       })
+      if (environmentRequest.current !== requestId) return
       setEnvironment(result)
       setEnvironmentStatus('Environment checked')
     } catch (error) {
+      if (environmentRequest.current !== requestId) return
+      setEnvironment(null)
       setEnvironmentStatus(redactPreview(String(error)))
     }
   }
 
   useEffect(() => {
     let active = true
+    const requestId = ++environmentRequest.current
     invoke<EnvironmentStatus>('inspect_environment', {
       request: { distro: distro || null },
     })
       .then((result) => {
-        if (!active) return
+        if (!active || environmentRequest.current !== requestId) return
         setEnvironment(result)
         setEnvironmentStatus('Environment checked')
       })
       .catch((error) => {
-        if (!active) return
+        if (!active || environmentRequest.current !== requestId) return
         setEnvironment(null)
         setEnvironmentStatus(redactPreview(String(error)))
       })
@@ -552,13 +563,13 @@ function App() {
         {activeView === 'install' && (
           <div className="management-view">
             <section className="management-card">
-              <div><span className="eyebrow">Runtime</span><h2>{distro ? `WSL — ${distro}` : environment?.runtime === 'linux' ? 'Linux' : 'Windows'}</h2><p>{environmentStatus}</p></div>
+              <div><span className="eyebrow">Runtime</span><h2>{distro ? `WSL — ${distro}` : environment?.runtime === 'linux' ? 'Linux' : environment?.runtime === 'windows' ? 'Windows' : 'Unknown runtime'}</h2><p>{environmentStatus}</p></div>
               <button type="button" className="secondary" onClick={refreshEnvironment}>Refresh</button>
             </section>
             <div className="status-grid">
-              <section><span>Node.js</span><strong>{environment?.node || 'Not found'}</strong></section>
-              <section><span>npm</span><strong>{environment?.npm || 'Not found'}</strong></section>
-              <section><span>NeuroLink</span><strong>{environment?.neurolink || 'Not installed'}</strong></section>
+              <section><span>Node.js</span><strong>{environment ? environment.node || 'Not found' : 'Unknown'}</strong></section>
+              <section><span>npm</span><strong>{environment ? environment.npm || 'Not found' : 'Unknown'}</strong></section>
+              <section><span>NeuroLink</span><strong>{environment ? environment.neurolink || 'Not installed' : 'Unknown'}</strong></section>
             </div>
             <section className="management-card actions-card">
               <button type="button" onClick={() => manageNeuroLink('install')} disabled={processRunning || !environment?.npm}>Install</button>
