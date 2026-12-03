@@ -3,6 +3,19 @@
 Prior claims that the local inventory configures NeuroLink are superseded.
 Complete each item only with observable verification evidence.
 
+## Bounded merge governance on `9e1ad0f`
+
+- [x] Resume the requested base and preserve recovery and shared metadata.
+- [x] Specify candidate acceptance and prove the contaminated-environment RED.
+- [x] Clear all inherited `GIT_*`; prove real-hook and environment isolation.
+- [x] Run governance, application, SBOM, build, Rust and package checks;
+      release metadata gate remains separate and correctly fails unreleased.
+- [ ] Verify `0.1.4` staged versions, active hooks and coherent signed commit.
+- [ ] Verify full signed candidate and protected fingerprints after each phase.
+
+The parallel `acb30a3` is not imported; the owner will reconcile integration
+to `0.1.6`. Neither absent `dev` nor `master` is created or substituted.
+
 - [x] Isolate Git test subprocesses from inherited repository and index
       variables; prove a synthetic hook environment cannot change a separate
       repository's configuration or index, then record the agent safety rule.

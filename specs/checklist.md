@@ -4,6 +4,22 @@ Earlier unit-test and package results did not demonstrate real NeuroLink
 integration, WSL configuration behavior or complete secret protection.
 These claims are superseded and require new evidence.
 
+## Merge governance
+
+- [x] Named contaminated-environment test and real synthetic pre-commit hook
+      passed; sentinel config, index, refs and file compared even on failure.
+- [x] Recovery index and shared config SHA-256 remained unchanged after tests.
+- [x] `pnpm test:governance`: 16 passed; `pnpm test`: 43 frontend and
+      24 Node tests passed before the final release-mode separation.
+- [x] Windows lint, SBOM tests, frontend build, Rust tests (25 passed, one
+      pre-existing ignored case), standalone Cargo/SBOM regression, MSI and
+      NSIS debug packaging passed before the final release-mode separation.
+- [x] `pnpm release:check` fails as expected because `0.1.4` is unreleased;
+      no release entry was fabricated and the checker was not changed.
+- [ ] Full governance and project checks on the final candidate.
+- [ ] Signed commit with active hook and synchronized `0.1.4`.
+- [ ] Linux CI and server rulesets verified by an authorized administrator.
+
 - [x] `node --test scripts/git-hooks/isolation.check.mjs` verifies inherited
       Git directory, worktree, common directory and index variables cannot
       change a separate synthetic repository's configuration or index.
