@@ -74,12 +74,18 @@ from losing its update.
    show their real source. Create, edit and delete are offered only when the
    selected installation provides a verified operation; deletion requires
    confirmation. Unsupported actions explain the limitation.
-5. Existing browser-local inventory is retained separately and is never
-   automatically applied to NeuroLink.
+5. Local account, key, provider, connection and model notes and their CRUD
+   are absent from the interface. Their existing browser storage is retained
+   byte-for-byte, never read, rewritten, migrated or deleted by the shell.
+   Keys and connections have no dedicated inventory without verified
+   discovery. Accounts, providers and models show only discovered resources
+   and clearly describe unsupported operations.
 6. NeuroLink configuration files are discovered and identified by type and
    target. Loading and saving preserve unknown data. Invalid edits, changed
    targets, external changes and failed writes must not destroy the original.
    Backups are recoverable and do not overwrite each other.
+   The desktop form must disable saving on every runtime; Linux saves are
+   unavailable because an external writer can race the final replacement.
 7. Secrets are masked by default. Display or raw export requires an explicit
    warning and confirmation. Native configuration and backups may contain
    secrets; the GUI must explain this and protect access as supported by the
@@ -99,6 +105,13 @@ from losing its update.
 
 ## Required tests before implementation
 
+- Render with synthetic historical inventory, navigate all resource views,
+  discover synthetic accounts, providers and models, and verify that no
+  local notes or CRUD appear and the stored bytes remain unchanged after
+  navigation and log clearing. Confirm installation, logs and Execute remain.
+- In a synthetic Linux runtime, open a configuration and verify the save
+  button stays disabled, explains the concurrent-write limitation and sends
+  no write request.
 - Fake CLI: two providers, empty result, failure, unrecognized format and
   unsupported actions; no failed action mutates inventory.
 - Isolated config: create, read, modify and delete supported settings; restart

@@ -12,37 +12,21 @@ import { ACCOUNT_CHANGES_UNAVAILABLE, parseAccounts, type DiscoveredAccount } fr
 import { cancelWhenReady, createProcessGate, processOutcome, runCli, sendProcessInput } from './lib/process'
 import { clearActivityLogs, processLogMessage, safeLogExport } from './lib/logs'
 import {
-  loadInventory,
   loadLogs,
   makeId,
-  removeRecord,
-  saveInventory,
   saveLogs,
-  upsertRecord,
 } from './lib/domain'
-import type {
-  AccountRecord,
-  ActivityLog,
-  ConnectionRecord,
-  InventoryState,
-  KeyReference,
-  ModelRecord,
-  ProviderRecord,
-} from './lib/domain'
+import type { ActivityLog } from './lib/domain'
 import './App.css'
 
 type View =
   | 'install'
   | 'config'
   | 'accounts'
-  | 'keys'
   | 'providers'
-  | 'connections'
   | 'models'
   | 'logs'
   | 'execute'
-
-type EditorKind = 'account' | 'key' | 'provider' | 'connection' | 'model'
 
 interface EnvironmentStatus {
   runtime: 'windows' | 'linux' | 'wsl'
@@ -57,18 +41,11 @@ interface ConfigDocument {
   content: string
 }
 
-interface ConfigWriteResult {
-  path: string
-  backup_path: string | null
-}
-
 const navItems: Array<[View, string]> = [
   ['install', 'Installation'],
   ['config', 'Configuration'],
   ['accounts', 'Users & accounts'],
-  ['keys', 'Keys'],
   ['providers', 'Providers'],
-  ['connections', 'Connections'],
   ['models', 'Models'],
   ['logs', 'Logs'],
   ['execute', 'Execute'],
@@ -76,7 +53,6 @@ const navItems: Array<[View, string]> = [
 
 function App() {
   const [activeView, setActiveView] = useState<View>('install')
-  const [inventory, setInventory] = useState<InventoryState>(loadInventory)
   const [logs, setLogs] = useState<ActivityLog[]>(loadLogs)
   const [environment, setEnvironment] = useState<EnvironmentStatus | null>(null)
   const [environmentStatus, setEnvironmentStatus] = useState('Checking local environment')
@@ -103,8 +79,6 @@ function App() {
   const [loadedConfig, setLoadedConfig] = useState<{ path: string; distro: string; content: string } | null>(null)
   const [configStatus, setConfigStatus] = useState('No configuration loaded')
   const configSelection = useRef(0)
-  const [configSaving, setConfigSaving] = useState(false)
-  const configSaveInProgress = useRef(false)
 
   const [query, setQuery] = useState('')
   const [discoveredProviders, setDiscoveredProviders] = useState<DiscoveredProvider[] | null>(null)
@@ -118,13 +92,6 @@ function App() {
   const [logFilter, setLogFilter] = useState<'all' | ActivityLog['status']>('all')
   const [logExportStatus, setLogExportStatus] = useState('')
   const clearedLogs = useRef<ActivityLog[] | null>(null)
-  const [editorKind, setEditorKind] = useState<EditorKind | null>(null)
-  const [editorId, setEditorId] = useState<string | null>(null)
-  const [editor, setEditor] = useState<Record<string, string>>({})
-  const editorDialog = useRef<HTMLElement | null>(null)
-  const editorTrigger = useRef<HTMLElement | null>(null)
-
-  useEffect(() => saveInventory(inventory), [inventory])
   useEffect(() => {
     const justCleared = clearedLogs.current === logs
     clearedLogs.current = null
@@ -142,14 +109,7 @@ function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
   }, [hasUnsavedConfig])
 
-  useEffect(() => {
-    if (!editorKind) return
-    editorDialog.current?.querySelector<HTMLElement>('input, select, button')?.focus()
-    return () => { editorTrigger.current?.focus() }
-  }, [editorKind])
-
   const updateContext = (nextDistro: string, nextCwd: string) => {
-    if (configSaveInProgress.current) return
     if (hasUnsavedConfig &&
         !window.confirm('Changing the runtime or working directory will discard unsaved configuration edits. Continue?')) return
     providerContext.current += 1
@@ -455,7 +415,6 @@ function App() {
   }
 
   const updateConfigPath = (path: string) => {
-    if (configSaveInProgress.current) return
     if (path === configPath) return
     if (hasUnsavedConfig &&
         !window.confirm('Changing the file will discard unsaved configuration edits. Continue?')) return
@@ -479,7 +438,7 @@ function App() {
       const document = await invoke<ConfigDocument>('read_config', {
         request: { path, content: null, distro: distro || null },
       })
-      if (providerContext.current !== context || configSelection.current !== selection || configSaveInProgress.current) return
+      if (providerContext.current !== context || configSelection.current !== selection) return
       setConfigPath(document.path)
       setConfigContent(document.content)
       setLoadedConfig({ path: document.path, distro: targetDistro, content: document.content })
@@ -488,104 +447,6 @@ function App() {
       if (providerContext.current !== context || configSelection.current !== selection) return
       setConfigStatus(redactPreview(String(error)))
     }
-  }
-
-  const writeConfig = async () => {
-    if (configSaveInProgress.current) return
-    if (!configPath) return
-    if (!loadedConfig || loadedConfig.path !== configPath || loadedConfig.distro !== distro) {
-      setConfigStatus('Load the selected file in this runtime before saving.')
-      return
-    }
-    if (!window.confirm('The backup may contain secrets and will be stored beside the configuration file. Continue?')) return
-    const context = providerContext.current
-    const selection = configSelection.current
-    configSaveInProgress.current = true
-    setConfigSaving(true)
-    setConfigStatus('Validating and saving')
-    try {
-      const result = await invoke<ConfigWriteResult>('write_config', {
-        request: { path: configPath, content: configContent, expected_content: loadedConfig.content, distro: distro || null },
-      })
-      appendLog('configuration', 'finished', 'Configuration saved')
-      if (providerContext.current !== context || configSelection.current !== selection) return
-      setLoadedConfig({ path: configPath, distro, content: configContent })
-      setConfigStatus(result.backup_path ? `Saved; backup: ${result.backup_path}` : 'Saved')
-    } catch (error) {
-      appendLog('configuration', 'failed', 'Configuration save failed')
-      if (providerContext.current !== context || configSelection.current !== selection) return
-      const message = redactPreview(String(error))
-      setConfigStatus(message)
-    } finally {
-      configSaveInProgress.current = false
-      setConfigSaving(false)
-    }
-  }
-
-  const openEditor = (kind: EditorKind, id: string | null = null) => {
-    editorTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    setEditorKind(kind)
-    setEditorId(id)
-    if (kind === 'account') {
-      const item = inventory.accounts.find((value) => value.id === id)
-      setEditor(item ? { name: item.name, provider: item.provider, status: item.status, role: item.role } : { name: '', provider: 'openai', status: 'active', role: 'user' })
-    } else if (kind === 'key') {
-      const item = inventory.keys.find((value) => value.id === id)
-      setEditor(item ? { name: item.name, provider: item.provider, environmentVariable: item.environmentVariable, status: item.status } : { name: '', provider: 'openai', environmentVariable: 'OPENAI_API_KEY', status: 'active' })
-    } else if (kind === 'provider') {
-      const item = inventory.providers.find((value) => value.id === id)
-      setEditor(item ? { name: item.name, status: item.status, baseUrl: item.baseUrl, authReference: item.authReference } : { name: '', status: 'active', baseUrl: '', authReference: '' })
-    } else if (kind === 'connection') {
-      const item = inventory.connections.find((value) => value.id === id)
-      setEditor(item ? { name: item.name, provider: item.provider, endpoint: item.endpoint, status: item.status } : { name: '', provider: 'openai', endpoint: '', status: 'active' })
-    } else {
-      const item = inventory.models.find((value) => value.id === id)
-      setEditor(item ? { name: item.name, provider: item.provider, alias: item.alias, enabled: String(item.enabled) } : { name: '', provider: 'openai', alias: '', enabled: 'true' })
-    }
-  }
-
-  const saveEditor = () => {
-    if (!editorKind) return
-    if (!editor.name?.trim()) return
-    setInventory((current) => {
-      if (editorKind === 'account') {
-        const item: AccountRecord = { id: editorId || makeId('account'), name: editor.name, provider: editor.provider || 'openai', status: (editor.status as AccountRecord['status']) || 'unknown', role: editor.role || 'user' }
-        const accounts = upsertRecord(current.accounts, item)
-        return { ...current, accounts }
-      }
-      if (editorKind === 'key') {
-        const item: KeyReference = { id: editorId || makeId('key'), name: editor.name, provider: editor.provider || 'openai', environmentVariable: editor.environmentVariable || '', status: (editor.status as KeyReference['status']) || 'unknown' }
-        const keys = upsertRecord(current.keys, item)
-        return { ...current, keys }
-      }
-      if (editorKind === 'provider') {
-        const item: ProviderRecord = { id: editorId || makeId('provider'), name: editor.name, status: (editor.status as ProviderRecord['status']) || 'unknown', baseUrl: editor.baseUrl || '', authReference: editor.authReference || '' }
-        const providers = upsertRecord(current.providers, item)
-        return { ...current, providers }
-      }
-      if (editorKind === 'connection') {
-        const item: ConnectionRecord = { id: editorId || makeId('connection'), name: editor.name, provider: editor.provider || 'openai', endpoint: editor.endpoint || '', status: (editor.status as ConnectionRecord['status']) || 'unknown' }
-        const connections = upsertRecord(current.connections, item)
-        return { ...current, connections }
-      }
-      const item: ModelRecord = { id: editorId || makeId('model'), name: editor.name, provider: editor.provider || 'openai', alias: editor.alias || '', enabled: editor.enabled !== 'false' }
-      const models = upsertRecord(current.models, item)
-      return { ...current, models }
-    })
-    appendLog('system', 'finished', `Local ${editorKind} note ${editorId ? 'updated' : 'created'}`)
-    setEditorKind(null)
-  }
-
-  const deleteRecord = (kind: EditorKind, id: string, label: string) => {
-    if (!window.confirm(`Delete local note "${label}"? This does not affect NeuroLink.`)) return
-    setInventory((current) => {
-      if (kind === 'account') return { ...current, accounts: removeRecord(current.accounts, id) }
-      if (kind === 'key') return { ...current, keys: removeRecord(current.keys, id) }
-      if (kind === 'provider') return { ...current, providers: removeRecord(current.providers, id) }
-      if (kind === 'connection') return { ...current, connections: removeRecord(current.connections, id) }
-      return { ...current, models: removeRecord(current.models, id) }
-    })
-    appendLog('system', 'finished', `Local ${kind} note deleted`)
   }
 
   const matches = (values: string[]) => values.some((value) => value.toLowerCase().includes(query.toLowerCase()))
@@ -636,9 +497,9 @@ function App() {
           ))}
         </nav>
         <label htmlFor="distro">WSL distribution</label>
-        <input id="distro" value={distro} onChange={(event) => updateContext(event.target.value, cwd)} placeholder="Windows native (leave empty)" disabled={configSaving} />
+        <input id="distro" value={distro} onChange={(event) => updateContext(event.target.value, cwd)} placeholder="Windows native (leave empty)" />
         <label htmlFor="cwd">Working directory</label>
-        <input id="cwd" value={cwd} onChange={(event) => updateContext(distro, event.target.value)} placeholder="Optional" disabled={configSaving} />
+        <input id="cwd" value={cwd} onChange={(event) => updateContext(distro, event.target.value)} placeholder="Optional" />
         <label htmlFor="command">Advanced command</label>
         <select id="command" value={command} onChange={(event) => setCommand(event.target.value)}>
           {(commands.length ? commands : [command]).map((item) => <option key={item} value={item}>{item}</option>)}
@@ -652,7 +513,7 @@ function App() {
         </header>
 
         <div className="toolbar">
-          {activeView !== 'logs' && activeView !== 'execute' && (
+          {(activeView === 'accounts' || activeView === 'providers' || activeView === 'models') && (
             <input aria-label="Search records" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search..." />
           )}
           {activeView === 'accounts' && (
@@ -664,7 +525,6 @@ function App() {
           {activeView === 'providers' && (
             <>
               <button type="button" className="secondary" onClick={discoverProviders}>Discover providers</button>
-              <button type="button" className="secondary" disabled={processRunning} onClick={() => runInvocation('provider', ['status'], 'process')}>Check connectivity</button>
             </>
           )}
           {activeView === 'models' && (
@@ -707,30 +567,29 @@ function App() {
         {activeView === 'config' && (
           <div className="config-view">
             <div className="config-controls">
-              <button type="button" className="secondary" onClick={discoverConfigFiles} disabled={configSaving}>Discover files</button>
-              <select aria-label="Discovered configuration file" value={configPath} onChange={(event) => updateConfigPath(event.target.value)} disabled={configSaving}>
+              <button type="button" className="secondary" onClick={discoverConfigFiles}>Discover files</button>
+              <select aria-label="Discovered configuration file" value={configPath} onChange={(event) => updateConfigPath(event.target.value)}>
                 <option value="">Select a configuration file</option>
                 {configFiles.map((path) => <option key={path} value={path}>{path}</option>)}
               </select>
-              <input value={configPath} onChange={(event) => updateConfigPath(event.target.value)} aria-label="Configuration file path" placeholder="Explicit config path" disabled={configSaving} />
-              <button type="button" onClick={() => readConfig()} disabled={!configPath || configSaving}>Open</button>
-              <button type="button" className="secondary" onClick={writeConfig} disabled={configSaving || !configPath || !loadedConfig || loadedConfig.path !== configPath || loadedConfig.distro !== distro || !!distro || environment?.runtime !== 'linux'}>Save with backup</button>
+              <input value={configPath} onChange={(event) => updateConfigPath(event.target.value)} aria-label="Configuration file path" placeholder="Explicit config path" />
+              <button type="button" onClick={() => readConfig()} disabled={!configPath}>Open</button>
+              <button type="button" className="secondary" disabled aria-describedby="config-save-limitation">Save with backup</button>
             </div>
             <p className="config-status" role="status">{configStatus}</p>
-            {distro && <p>Saving WSL configuration is temporarily unavailable to prevent unsafe writes.</p>}
-            {!distro && environment?.runtime === 'windows' && <p>Saving Windows configuration is temporarily unavailable until file permissions can be preserved.</p>}
+            <p id="config-save-limitation">Saving Linux configuration is unavailable because concurrent changes can race the final replacement. Windows and WSL saves are also unavailable until safe writes are supported.</p>
             <textarea className="config-editor" value={configContent} onChange={(event) => {
               configSelection.current += 1
               setConfigContent(event.target.value)
               setConfigStatus('Configuration edited.')
-            }} spellCheck={false} aria-label="Configuration file content" disabled={configSaving} />
+            }} spellCheck={false} aria-label="Configuration file content" />
             <div className="config-actions">
               <label className="file-action">
                 Import file
                 <input
                   type="file"
                   accept=".json,.yaml,.yml,.txt"
-                  disabled={configSaving || !loadedConfig || loadedConfig.path !== configPath}
+                  disabled={!loadedConfig || loadedConfig.path !== configPath}
                   onChange={async (event) => {
                     const file = event.target.files?.[0]
                     if (!file) return
@@ -741,7 +600,7 @@ function App() {
                     const selection = configSelection.current
                     try {
                       const content = await file.text()
-                      if (providerContext.current !== context || configSelection.current !== selection || configSaveInProgress.current) return
+                      if (providerContext.current !== context || configSelection.current !== selection) return
                       setConfigContent(content)
                       setConfigStatus(`Imported ${file.name}; review before saving to the open file.`)
                     } catch {
@@ -800,37 +659,16 @@ function App() {
               </table>
             )}
           </section>
-          <InventoryTable
-            title="Local account notes (not synchronized)"
-            rows={inventory.accounts.filter((item) => matches([item.name, item.provider, item.status, item.role]))}
-            empty={tableEmpty}
-            columns={['Name', 'Provider', 'Role', 'Status']}
-            render={(item) => [item.name, item.provider, item.role, item.status]}
-            onAdd={() => openEditor('account')}
-            onEdit={(item) => openEditor('account', item.id)}
-            onDelete={(item) => deleteRecord('account', item.id, item.name)}
-          />
           </>
-        )}
-
-        {activeView === 'keys' && (
-          <InventoryTable
-            title="Local key notes (not synchronized)"
-            rows={inventory.keys.filter((item) => matches([item.name, item.provider, item.environmentVariable, item.status]))}
-            empty={tableEmpty}
-            columns={['Name', 'Provider', 'Environment reference', 'Status']}
-            render={(item) => [item.name, item.provider, item.environmentVariable, item.status]}
-            onAdd={() => openEditor('key')}
-            onEdit={(item) => openEditor('key', item.id)}
-            onDelete={(item) => deleteRecord('key', item.id, item.name)}
-          />
         )}
 
         {activeView === 'providers' && (
           <>
           <section className="inventory-view">
             <h2>Providers listed by NeuroLink setup</h2>
+            <p>Source: {accountTarget} (read-only discovery).</p>
             <p>This list may not include every supported provider. It does not show configured connections.</p>
+            <p>Key and connection inventories are unavailable: discovery of these resources has not been verified.</p>
             <p role="status">{providerStatus}</p>
             {discoveredProviders && discoveredProviders.length > 0 && !discoveredProviders.some((item) => matches([item.id, item.name])) && <p>No providers match the search.</p>}
             {discoveredProviders && discoveredProviders.length > 0 && (
@@ -842,36 +680,14 @@ function App() {
               </table>
             )}
           </section>
-          <InventoryTable
-            title="Local provider notes (not synchronized)"
-            rows={inventory.providers.filter((item) => matches([item.name, item.status, item.baseUrl, item.authReference]))}
-            empty={tableEmpty}
-            columns={['Name', 'Status', 'Base URL', 'Auth reference']}
-            render={(item) => [item.name, item.status, item.baseUrl || 'Default', item.authReference || 'None']}
-            onAdd={() => openEditor('provider')}
-            onEdit={(item) => openEditor('provider', item.id)}
-            onDelete={(item) => deleteRecord('provider', item.id, item.name)}
-          />
           </>
-        )}
-
-        {activeView === 'connections' && (
-          <InventoryTable
-            title="Local connection notes (not synchronized)"
-            rows={inventory.connections.filter((item) => matches([item.name, item.provider, item.endpoint, item.status]))}
-            empty={tableEmpty}
-            columns={['Name', 'Provider', 'Endpoint', 'Status']}
-            render={(item) => [item.name, item.provider, item.endpoint || 'Default', item.status]}
-            onAdd={() => openEditor('connection')}
-            onEdit={(item) => openEditor('connection', item.id)}
-            onDelete={(item) => deleteRecord('connection', item.id, item.name)}
-          />
         )}
 
         {activeView === 'models' && (
           <>
           <section className="inventory-view">
             <h2>NeuroLink model registry (read-only)</h2>
+            <p>Source: {accountTarget} (read-only discovery). Model changes are not available here.</p>
             <p role="status">{modelStatus}</p>
             {discoveredModels && discoveredModels.length > 0 && !discoveredModels.some((item) => matches([item.id, item.name, item.provider, ...item.aliases])) && <p>No models match the search.</p>}
             {discoveredModels && discoveredModels.length > 0 && (
@@ -883,16 +699,6 @@ function App() {
               </table>
             )}
           </section>
-          <InventoryTable
-            title="Local model notes (not synchronized)"
-            rows={inventory.models.filter((item) => matches([item.name, item.provider, item.alias, item.enabled ? 'enabled' : 'disabled']))}
-            empty={tableEmpty}
-            columns={['Name', 'Provider', 'Alias', 'Enabled']}
-            render={(item) => [item.name, item.provider, item.alias || 'None', item.enabled ? 'Yes' : 'No']}
-            onAdd={() => openEditor('model')}
-            onEdit={(item) => openEditor('model', item.id)}
-            onDelete={(item) => deleteRecord('model', item.id, item.name)}
-          />
           </>
         )}
 
@@ -936,70 +742,7 @@ function App() {
         )}
       </section>
 
-      {editorKind && (
-        <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setEditorKind(null) }}>
-          <section className="dialog" ref={editorDialog} role="dialog" aria-modal="true" aria-label={`${editorId ? 'Edit' : 'Create'} local ${editorKind} note`} onKeyDown={(event) => {
-            if (event.key === 'Escape') { setEditorKind(null); return }
-            if (event.key !== 'Tab') return
-            const focusable = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled)')]
-            if (!focusable.length) return
-            if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable[focusable.length - 1].focus() }
-            else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0].focus() }
-          }}>
-            <h2>{editorId ? 'Edit' : 'Create'} local {editorKind} note</h2>
-            <p className="secret-note">Local notes are stored unencrypted on this device. Never enter secret values; use references instead.</p>
-            {Object.entries(editor).map(([name, value]) => (
-              <label key={name}>
-                <span>{name.replace(/([A-Z])/g, ' $1').replace(/^./, (letter) => letter.toUpperCase())}</span>
-                {name === 'status' || name === 'enabled' ? (
-                  <select value={value} onChange={(event) => setEditor((current) => ({ ...current, [name]: event.target.value }))}>
-                    {name === 'enabled'
-                      ? <><option value="true">Enabled</option><option value="false">Disabled</option></>
-                      : <><option value="active">Active</option><option value="inactive">Inactive</option><option value="unknown">Unknown</option></>}
-                  </select>
-                ) : (
-                  <input value={value} onChange={(event) => setEditor((current) => ({ ...current, [name]: event.target.value }))} />
-                )}
-              </label>
-            ))}
-            <div className="dialog-actions">
-              <button type="button" className="secondary" onClick={() => setEditorKind(null)}>Cancel</button>
-              <button type="button" onClick={saveEditor} disabled={!editor.name?.trim()}>Save</button>
-            </div>
-          </section>
-        </div>
-      )}
     </main>
-  )
-}
-
-interface InventoryTableProps<T extends { id: string }> {
-  title: string
-  rows: T[]
-  empty: string
-  columns: string[]
-  render: (item: T) => string[]
-  onAdd: () => void
-  onEdit: (item: T) => void
-  onDelete: (item: T) => void
-}
-
-function InventoryTable<T extends { id: string }>({ title, rows, empty, columns, render, onAdd, onEdit, onDelete }: InventoryTableProps<T>) {
-  return (
-    <div className="inventory-view">
-      <div className="inventory-heading"><h2>{title}</h2><button type="button" onClick={onAdd}>Create note</button></div>
-      {rows.length === 0 ? <p className="empty">{empty}</p> : (
-        <table>
-          <thead><tr>{columns.map((column) => <th key={column}>{column}</th>)}<th>Actions</th></tr></thead>
-          <tbody>{rows.map((item) => (
-            <tr key={item.id}>
-              {render(item).map((value, index) => <td key={columns[index]}>{value}</td>)}
-              <td className="row-actions"><button type="button" className="secondary" onClick={() => onEdit(item)}>Edit note</button><button type="button" className="danger" onClick={() => onDelete(item)}>Delete note</button></td>
-            </tr>
-          ))}</tbody>
-        </table>
-      )}
-    </div>
   )
 }
 

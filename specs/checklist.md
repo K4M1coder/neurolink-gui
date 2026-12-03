@@ -6,6 +6,20 @@ These claims are superseded and require new evidence.
 
 - [ ] Staged application versions match and each new commit advances z by one;
       y changes only for major implementation and x only with owner approval.
+- [x] Synthetic UI tests verify local inventory is hidden, never accessed and
+      unchanged after log clearing; discovery, logs and installation remain.
+- [x] A synthetic Linux configuration opens with save disabled and no write
+      IPC; the form explains the concurrent-write limitation.
+- [x] `npm exec --yes pnpm@10 -- test`: 43 passed.
+- [x] `npm exec --yes pnpm@10 -- lint` and `npm exec --yes pnpm@10 -- exec tsc -b`.
+- [x] `npm exec --yes pnpm@10 -- build` with Syft 1.34.1.
+- [x] `cargo test --manifest-path src-tauri/Cargo.toml --locked` with Syft
+      1.34.1: 24 passed, one known Windows cancellation test ignored.
+- [x] Browser-only preview at 1000x700 (providers) and 800x600
+      (configuration); no Tauri runtime or real resources were exercised.
+
+The isolated branch used for the UI tests predates the separate backend
+protection against direct Linux `write_config` IPC.
 - [ ] Capability matrix covers the installed version and unsupported actions.
 - [ ] Real source-backed provider connection survives restart in isolation.
 - [ ] Accounts, keys, providers, connections, models and MCP show their source.

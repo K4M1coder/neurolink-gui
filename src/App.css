@@ -74,8 +74,6 @@ pre { height: calc(100vh - 310px); min-height: 220px; margin: 0; overflow: auto;
 .toolbar select { width: 160px; }
 .inventory-view, .logs-view, .config-view, .execute-view { flex: 1; min-height: 0; }
 .inventory-view { flex: 0 0 auto; padding: 20px 24px; overflow-x: auto; }
-.inventory-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-.inventory-heading h2 { margin: 0; }
 .account-import { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 16px 0; }
 .account-import label { flex-basis: 100%; }
 .account-import input { width: min(280px, 100%); }
@@ -87,12 +85,6 @@ pre { height: calc(100vh - 310px); min-height: 220px; margin: 0; overflow: auto;
 .row-actions { display: flex; gap: 6px; }
 .row-actions button { height: 32px; }
 .empty { margin: 40px 0; color: #8491aa; text-align: center; }
-.dialog-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; background: rgba(4,7,16,.72); padding: 20px; }
-.dialog { width: min(520px, 100%); max-height: calc(100vh - 40px); overflow: auto; border: 1px solid #313d59; border-radius: 12px; background: #10172a; padding: 20px; box-shadow: 0 24px 80px rgba(0,0,0,.45); }
-.dialog h2 { margin: 0 0 16px; }
-.dialog label { display: grid; gap: 6px; margin: 10px 0; color: #aab5c8; font-size: 12px; }
-.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
-.secret-note { border: 1px solid #5c4a21; border-radius: 8px; background: #241e12; color: #dccb91; padding: 10px; font-size: 12px; }
 .config-view { padding: 20px 24px; display: flex; flex-direction: column; min-height: 0; }
 .config-controls { display: grid; grid-template-columns: auto minmax(180px,.7fr) minmax(220px,1fr) auto auto; gap: 8px; }
 .config-controls button { margin: 0; }

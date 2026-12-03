@@ -8,6 +8,11 @@ Complete each item only with observable verification evidence.
       implementation, and require explicit owner authorization for x changes.
       Test mismatches, unchanged versions, invalid increments and index vs
       working-tree behavior; record merge and remote-hook limitations.
+- [x] Desktop-shell bounded removal: specify and test non-destructive removal
+      of local inventory UI, then retain only discovered resources and
+      explicitly report unavailable key and connection inventories.
+- [x] Disable configuration saving in the form for Linux as well as Windows
+      and WSL; test the Linux concurrency explanation with synthetic data.
 - [ ] Establish a capability and source-of-truth matrix for the installed CLI,
       resource types, runtime and configuration formats.
 - [ ] Add failing process tests and repair discovery, streaming, status,

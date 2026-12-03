@@ -32,6 +32,11 @@ constitution.
 - Increment the application patch component for every commit; increment the
   minor component for a major implementation and reserve major-component
   changes for the project owner's explicit decision.
+- Show only discovered accounts, providers and models; explain that key and
+  connection discovery is unavailable. Historical local inventory remains
+  untouched in browser storage.
+- Disable Linux configuration saves in the form because concurrent writes can
+  race replacement; Windows and WSL saves remain unavailable.
 - Preserve Windows paths and quoted prompts as separate CLI arguments.
 - Discover the selectable command list from the installed NeuroLink top-level help.
 - Apply working directories and explicit distributions consistently to WSL discovery and execution.
@@ -75,6 +80,11 @@ constitution.
   external writes to NeuroLink's token store can be protected safely.
 - Remove the configuration-screen CLI reset and export shortcuts while their
   safe backup and secret handling are unverified.
+
+### Removed
+
+- Local-only inventory screens and note CRUD, and the unverified provider
+  connectivity shortcut. None of these removed notes configured NeuroLink.
 
 ## [0.1.0] - 2026-11-27
 

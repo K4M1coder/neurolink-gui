@@ -30,13 +30,16 @@ and disabling are temporarily unavailable in the dedicated interface:
 NeuroLink 13.20.2 may proceed without its token-store lock, risking lost
 updates from concurrent external writers. The advanced runner does not enforce
 this restriction. The account list does not expose proxy-pool status; token
-status must not be interpreted as pool status. Provider and
-model lists are read-only. The separate local
-inventory contains notes only: editing them does not configure NeuroLink.
+status must not be interpreted as pool status. Provider and model lists are
+read-only. Key and connection inventories are unavailable because their
+discovery has not been verified. Local inventory notes and their editors are
+no longer shown; previously stored notes remain untouched in browser storage
+and are not applied to NeuroLink.
 
 The Configuration view can discover and open configuration files, validate
-JSON/YAML and export their contents. Windows and WSL saves are disabled
-because secure file permissions and conflict handling are not yet established.
+JSON/YAML and export their contents. Saves are disabled on all runtimes:
+Linux replacement can race concurrent changes, and Windows and WSL lack
+established permission and conflict guarantees.
 Treat configuration files and raw exports as sensitive.
 
 The Logs view stores bounded activity records locally and supports status
