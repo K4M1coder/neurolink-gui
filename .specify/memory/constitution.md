@@ -94,6 +94,12 @@ Agents must use MCP tools and repository tools only for bounded tasks.
 Agents must not bypass permissions, read unneeded secrets, or silently infer
 missing requirements.
 
+Git worktrees share repository metadata. Synthetic Git subprocesses must
+discard inherited `GIT_*` variables and operate only in explicitly isolated
+test repositories. Regression tests must verify that a separate repository's
+configuration and index are unchanged under inherited hook variables. On
+unexpected repository or index changes, stop and preserve all worktrees.
+
 ### Mandatory workflow
 
 `constitution -> specify -> clarify -> plan -> tasks -> implement -> test ->

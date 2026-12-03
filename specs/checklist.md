@@ -4,6 +4,9 @@ Earlier unit-test and package results did not demonstrate real NeuroLink
 integration, WSL configuration behavior or complete secret protection.
 These claims are superseded and require new evidence.
 
+- [x] `node --test scripts/git-hooks/isolation.check.mjs` verifies inherited
+      Git directory, worktree, common directory and index variables cannot
+      change a separate synthetic repository's configuration or index.
 - [ ] Staged application versions match and each new commit advances z by one;
       y changes only for major implementation and x only with owner approval.
 - [x] Synthetic UI tests verify local inventory is hidden, never accessed and

@@ -42,6 +42,20 @@ The manager must maintain:
 
 Canonical handoff file: `.agentic/session.json`
 
+## Git isolation safety
+
+- Worktrees share Git metadata. Never run `git init`, staging, checkout,
+  configuration changes or destructive tests against the shared repository
+  for a synthetic test.
+- Before invoking Git in a temporary test repository, remove inherited
+  `GIT_*` environment variables from that subprocess. In particular,
+  `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_INDEX_FILE` can
+  redirect writes into another worktree even when `cwd` is temporary.
+- Test this isolation with a separate synthetic repository and verify its
+  configuration and index remain byte-for-byte unchanged. Never disable
+  hooks to work around an isolation failure. Stop and report unexpected
+  repository or index changes; preserve worktrees and staged work.
+
 Handoff rules:
 
 - never track secrets or provider credentials;

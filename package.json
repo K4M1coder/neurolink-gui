@@ -1,7 +1,7 @@
 {
   "name": "neurolink-gui",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,7 @@
     "sbom:test": "node --test scripts/sbom/generate.check.mjs",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "vitest run && node --test scripts/git-hooks/version.check.mjs",
+    "test": "vitest run && node --test scripts/git-hooks/version.check.mjs scripts/git-hooks/isolation.check.mjs",
     "test:watch": "vitest",
     "prepare": "husky",
     "branch:new": "node scripts/branch/new.mjs",

@@ -3,6 +3,9 @@
 Prior claims that the local inventory configures NeuroLink are superseded.
 Complete each item only with observable verification evidence.
 
+- [x] Isolate Git test subprocesses from inherited repository and index
+      variables; prove a synthetic hook environment cannot change a separate
+      repository's configuration or index, then record the agent safety rule.
 - [ ] Enforce synchronized numeric application versions in staged commits:
       increment z by one every commit, permit a y increment for a major
       implementation, and require explicit owner authorization for x changes.

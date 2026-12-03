@@ -35,16 +35,17 @@ describe('commit version policy', () => {
 
   it('reads the staged versions rather than unstaged working-tree edits', () => {
     const dir = mkdtempSync(join(tmpdir(), 'neurolink-version-test-'))
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')))
     try {
-      execFileSync('git', ['init', '--quiet', dir])
+      execFileSync('git', ['init', '--quiet', dir], { env })
       mkdirSync(join(dir, 'src-tauri'))
       writeFileSync(join(dir, 'package.json'), '{"version":"0.1.1"}')
       writeFileSync(join(dir, 'src-tauri', 'tauri.conf.json'), '{"version":"0.1.1"}')
       writeFileSync(join(dir, 'src-tauri', 'Cargo.toml'), '[package]\nname = "app"\nversion = "0.1.1"\n')
       writeFileSync(join(dir, 'src-tauri', 'Cargo.lock'), '[[package]]\nname = "app"\nversion = "0.1.1"\n')
-      execFileSync('git', ['add', '.'], { cwd: dir })
+      execFileSync('git', ['add', '.'], { cwd: dir, env })
       writeFileSync(join(dir, 'package.json'), '{"version":"9.9.9"}')
-      const git = (args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
+      const git = (args) => execFileSync('git', args, { cwd: dir, env, encoding: 'utf8' })
       assert.deepEqual(readVersions(git, ':'), versions('0.1.1'))
     } finally {
       rmSync(dir, { recursive: true, force: true })
