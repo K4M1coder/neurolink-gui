@@ -4,6 +4,8 @@ Earlier unit-test and package results did not demonstrate real NeuroLink
 integration, WSL configuration behavior or complete secret protection.
 These claims are superseded and require new evidence.
 
+- [ ] Staged application versions match and each new commit advances z by one;
+      y changes only for major implementation and x only with owner approval.
 - [ ] Capability matrix covers the installed version and unsupported actions.
 - [ ] Real source-backed provider connection survives restart in isolation.
 - [ ] Accounts, keys, providers, connections, models and MCP show their source.

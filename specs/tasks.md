@@ -3,6 +3,11 @@
 Prior claims that the local inventory configures NeuroLink are superseded.
 Complete each item only with observable verification evidence.
 
+- [ ] Enforce synchronized numeric application versions in staged commits:
+      increment z by one every commit, permit a y increment for a major
+      implementation, and require explicit owner authorization for x changes.
+      Test mismatches, unchanged versions, invalid increments and index vs
+      working-tree behavior; record merge and remote-hook limitations.
 - [ ] Establish a capability and source-of-truth matrix for the installed CLI,
       resource types, runtime and configuration formats.
 - [ ] Add failing process tests and repair discovery, streaming, status,

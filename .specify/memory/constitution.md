@@ -165,17 +165,27 @@ Create a branch with:
 pnpm branch:new feature cli-runtime alice fix-stream-cancel
 ```
 
-## 7. Semantic Versioning
+## 7. Project versioning
 
-The package version follows SemVer 2.0.0:
+The application version uses numeric `x.y.z` components:
 
-- MAJOR: incompatible public behavior or configuration;
-- MINOR: backward-compatible feature;
-- PATCH: backward-compatible defect correction.
+- Increment `z` by one in every new commit, including documentation commits.
+- For a major implementation, also increment `y` by one in that commit.
+- Increment `x` only on the explicit decision of the project owner.
+- Keep `package.json`, Tauri configuration, the Cargo package manifest and
+  the application entry in `Cargo.lock` synchronized in each commit.
 
-Tauri and package versions must agree for a release. Pre-release branches use
-`vMAJOR.MINOR.PATCH[-tag.N]` only after that exact tag is declared in
-`CHANGELOG.md`.
+This project-specific policy is not SemVer 2.0.0: in particular, `z` is not
+reset when `y` changes, and incompatible changes do not authorize an `x`
+increment without the owner's decision. Versioning across concurrent branches
+must be reconciled for each newly created integration commit. Never rewrite
+existing history to apply this policy retroactively.
+
+The local pre-commit hook checks the staged versions against the first parent.
+It cannot determine whether a change is a major implementation, nor enforce
+merges or commits made without that hook; integration and server-side checks
+must enforce the same policy. Set `NEUROLINK_OWNER_APPROVED_MAJOR=1` only
+when the owner has explicitly authorized the specific `x` change.
 
 ## 8. Keep a Changelog
 

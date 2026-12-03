@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
+import { readVersions, validateVersions } from './version.mjs'
 
 function git(args) {
   return execFileSync('git', args, { encoding: 'utf8' }).trim()
@@ -40,6 +41,18 @@ if (branch !== 'detached' && !allowed.test(branch)) {
 const staged = git(['diff', '--cached', '--name-only'])
 if (!staged) {
   console.error('No staged files.')
+  process.exit(1)
+}
+
+try {
+  const previous = readVersions(git, 'HEAD:').package
+  const error = validateVersions(previous, readVersions(git, ':'), process.env.NEUROLINK_OWNER_APPROVED_MAJOR === '1')
+  if (error) {
+    console.error(`Version policy: ${error}`)
+    process.exit(1)
+  }
+} catch (error) {
+  console.error(`Version policy: unable to read staged or previous versions: ${error.message}`)
   process.exit(1)
 }
 

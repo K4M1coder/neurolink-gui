@@ -94,6 +94,13 @@ feature, bugfix, refactor, and docs branches.
 ## Commit policy
 
 - Stage coherent changes and create small domain-focused commits.
+- Every new commit increments application version `z` by one. A major
+  implementation also increments `y`; `x` changes only on the owner's
+  explicit decision. Keep package, Tauri and Cargo versions synchronized.
+  Follow the project policy in the constitution, not SemVer reset rules.
+- Only for an `x` increment explicitly authorized by the owner, set
+  `NEUROLINK_OWNER_APPROVED_MAJOR=1` for the commit hook. Do not treat this
+  environment variable itself as authorization.
 - Use imperative Conventional Commit subjects, for example:
   `feat(desktop-shell): add typed resource inventory`
   `fix(cli-runtime): preserve WSL configuration paths`

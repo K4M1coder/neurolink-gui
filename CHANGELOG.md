@@ -2,8 +2,9 @@
 
 All notable changes to this project are documented here.
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Application versions follow the project-specific `x.y.z` policy in the
+constitution.
 
 ## [Unreleased]
 
@@ -28,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Increment the application patch component for every commit; increment the
+  minor component for a major implementation and reserve major-component
+  changes for the project owner's explicit decision.
 - Preserve Windows paths and quoted prompts as separate CLI arguments.
 - Discover the selectable command list from the installed NeuroLink top-level help.
 - Apply working directories and explicit distributions consistently to WSL discovery and execution.
