@@ -8,6 +8,8 @@ Complete each item only with observable verification evidence.
 - [ ] Add failing process tests and repair discovery, streaming, status,
       cancellation and Windows/WSL executable selection.
 - [ ] Test and secure configuration paths, conflicts, backups and secrets.
+      Native Linux saves are blocked as well as Windows and WSL until a
+      safe external-writer strategy is verified.
 - [ ] Implement verified NeuroLink-backed resource adapters and preserve the
       old local inventory separately.
 - [ ] Build accessible, capability-aware lists and forms for real resources.

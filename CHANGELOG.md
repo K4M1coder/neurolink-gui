@@ -64,7 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Disable Windows and WSL configuration saves until their file permission and
+- Disable configuration saves on all platforms until their file permission and
   conflict handling guarantees are implemented; raw configuration viewing,
   exporting and backup creation require warnings.
 - Disable account mutations in the dedicated interface until concurrent

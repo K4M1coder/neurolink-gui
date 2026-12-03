@@ -56,3 +56,7 @@ NeuroLink 13.20.2 token-store locking is best-effort and can proceed unlocked.
 The isolated sequential account tests do not establish safety against concurrent
 CLI or proxy writers.
 
+An isolated Linux reproduction of read-then-rename lost concurrent updates.
+Native saves are blocked on all platforms; the Linux-specific no-modification
+test still needs execution on Linux.
+

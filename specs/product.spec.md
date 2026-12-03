@@ -55,6 +55,11 @@ not a connectivity or key-validity test. Editing or removing these settings
 remains unavailable until safe file writes and effective-target ambiguity
 are handled.
 
+Direct configuration saves are refused on all platforms until safe conflict
+handling and platform-specific permission preservation are established.
+A read followed by a rename cannot prevent a concurrent external writer
+from losing its update.
+
 ## User-visible acceptance criteria
 
 1. Selecting a runtime, distribution and working directory identifies the
@@ -99,6 +104,8 @@ are handled.
 - Isolated config: create, read, modify and delete supported settings; restart
   and reread; external edit conflict; invalid data; failure preserving the
   original; distinct rapid backups and runtime isolation.
+- While safe concurrent writes are unavailable, configuration save requests
+  must be refused without changing the original or creating a backup.
 - Synthetic secrets in inputs, outputs, errors, safe exports and logs;
   explicit raw reveal/export and backup permission behavior.
 - Fake process: immediate output, simultaneous large stdout/stderr, nonzero
