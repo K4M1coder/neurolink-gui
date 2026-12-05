@@ -88,6 +88,11 @@ from losing its update.
 
 ## User-visible acceptance criteria
 
+Git isolation verification must compare the protected repository configuration
+and index even when a synthetic child process fails. Unexpected differences
+must fail the check and retain the affected synthetic repository for diagnosis;
+they must never cause shared worktrees or staged work to be reset.
+
 1. Selecting a runtime, distribution and working directory identifies the
    target of every discovery, mutation, configuration file and status.
    Results from different contexts are not mixed.

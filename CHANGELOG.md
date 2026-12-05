@@ -50,6 +50,9 @@ constitution.
 
 ### Fixed
 
+- Verify protected Git configuration and index even after failed synthetic
+  subprocesses, retaining unexpected changes for diagnosis instead of deleting
+  the affected fixture.
 - Isolate Git version tests from inherited hook variables to prevent writes
   to another repository's configuration or index.
 - Keep newer provider and model discovery results when an older request

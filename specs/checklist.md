@@ -12,6 +12,12 @@ These claims are superseded and require new evidence.
 - [x] `node --test scripts/git-hooks/isolation.check.mjs` verifies inherited
       Git directory, worktree, common directory and index variables cannot
       change a separate synthetic repository's configuration or index.
+- [x] Failing-child regressions detect deliberate synthetic config/index
+      differences and preserve the diagnostic fixture; an unchanged repository
+      does not hide the child's failure. Two new difference cases failed before
+      the fix. `node --test scripts/git-hooks/version.check.mjs
+      scripts/git-hooks/isolation.check.mjs`: 11 passed. Shared config/index
+      SHA-256 hashes remained unchanged across the tests.
 - [ ] Staged application versions match and each new commit advances z by one;
       y changes only for major implementation and x only with owner approval.
 - [x] Synthetic UI tests verify local inventory is hidden, never accessed and
