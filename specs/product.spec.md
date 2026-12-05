@@ -13,10 +13,36 @@ NeuroLink contract is verified; unsupported operations are explicitly
 unavailable. The advanced command runner is not a substitute for supported
 management workflows.
 
+## Command-free completion target
+
+The primary interface must not require entering a command, arguments or raw
+configuration text. Installation and update, starting and stopping an owned
+NeuroLink instance, restarting after a confirmed stop, configuration import,
+structured editing and applying supported provider settings must be available
+through named controls and forms. An advanced runner is optional, not the
+completion criterion.
+
+Only instances owned by the GUI may be stopped or restarted. The interface
+must distinguish a server from a proxy and unknown outcomes from success.
+Provider and harness compatibility must be verified for the selected version.
+Harness connection previews must identify the client and configuration target,
+show proposed changes without revealing secrets, and require confirmation.
+Effective configuration must identify provenance and precedence; parts that
+cannot be determined must be marked unknown, not presented as complete.
+
+Historical safety restrictions are interim delivery blockers, not a successful
+implementation of editing. Completion requires isolated read-back, failure and
+restart tests demonstrating that changes affect the selected NeuroLink target
+without damaging existing data or unrelated processes.
+
 ## Observed CLI capabilities
 
 The following is evidence from the locally installed NeuroLink 13.20.2, not a
 promise about other versions or WSL installations:
+
+The installed package is now 13.20.6, as read from its package manifest.
+The 13.20.2 observations below remain historical evidence and must be
+revalidated before enabling mutations or certifying compatibility on 13.20.6.
 
 | Resource | Observed CLI operations | Limitations |
 | --- | --- | --- |

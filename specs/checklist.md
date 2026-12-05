@@ -4,6 +4,11 @@ Earlier unit-test and package results did not demonstrate real NeuroLink
 integration, WSL configuration behavior or complete secret protection.
 These claims are superseded and require new evidence.
 
+- [ ] End-to-end installation, update, configuration, provider setup and owned
+      instance restart require no typed commands or raw configuration text.
+- [ ] Harness connection targets and changes are previewed, confirmed and
+      recoverable, with compatibility verified for the selected NeuroLink version.
+- [ ] Effective configuration identifies sources, precedence and unknowns.
 - [x] `node --test scripts/git-hooks/isolation.check.mjs` verifies inherited
       Git directory, worktree, common directory and index variables cannot
       change a separate synthetic repository's configuration or index.

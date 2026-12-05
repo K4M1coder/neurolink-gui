@@ -3,6 +3,16 @@
 Prior claims that the local inventory configures NeuroLink are superseded.
 Complete each item only with observable verification evidence.
 
+- [ ] Revalidate configuration, provider, proxy/server and client-adapter
+      contracts against the selected NeuroLink version (local package 13.20.6).
+- [ ] Deliver command-free structured configuration and provider forms with
+      safe persistence and read-back; disabled save controls do not close this task.
+- [ ] Deliver owned-instance start, stop and restart with readiness checks,
+      confirmed termination and synthetic unrelated-process isolation tests.
+- [ ] Deliver verified harness connection previews, confirmation and restore,
+      without modifying pre-existing client configuration during tests.
+- [ ] Show effective configuration provenance and precedence; explicitly mark
+      unknown values and verify secret masking and export behavior.
 - [x] Isolate Git test subprocesses from inherited repository and index
       variables; prove a synthetic hook environment cannot change a separate
       repository's configuration or index, then record the agent safety rule.

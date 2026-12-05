@@ -29,6 +29,8 @@ constitution.
 
 ### Changed
 
+- Define command-free configuration, owned-instance lifecycle, verified harness
+  connections and effective-configuration provenance as completion requirements.
 - Increment the application patch component for every commit; increment the
   minor component for a major implementation and reserve major-component
   changes for the project owner's explicit decision.
