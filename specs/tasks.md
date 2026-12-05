@@ -48,3 +48,18 @@ Complete each item only with observable verification evidence.
 - [ ] Review correctness, security and UX; resolve blocking findings.
 - [ ] Run tests, lint, builds, package and smoke tests; update documentation,
       changelog and handoff; create domain-focused commits.
+
+## Bounded merge governance
+
+- [x] Specify and reproduce external global hook and template contamination.
+- [x] Isolate synthetic repositories and their descendants without bypassing
+      the project hook or caller signing; keep local synthetic hooks active.
+- [x] Verify success and failure sentinel fingerprints on the coordinated
+      baseline; source commit `3efd324` used the normal hook at version `0.1.5`.
+- [x] Preserve recovery and shared metadata; the manager's concurrent
+      `e39c886` commit explains the earlier main-index change.
+- [ ] Reconcile integration versions and verify the final committed candidate.
+- [ ] Verify Linux CI and authorized server protections.
+
+The unreleased metadata gate remains separate and must not be bypassed.
+Neither absent `dev` nor `master` is created or substituted.

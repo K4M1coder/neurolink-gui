@@ -193,3 +193,15 @@ they must never cause shared worktrees or staged work to be reset.
 
 All integration tests use isolated directories and synthetic credentials.
 Real-provider and platform tests are reported separately from simulated tests.
+
+## Governance: exact merge candidates
+
+Before any integration branch advancement, all project checks must evaluate
+the exact proposed merge result, not only its source branch. The local
+`pnpm merge:check <target> <source>` command validates a signed candidate in
+an independent temporary repository without promoting any branch. Conflicts,
+dirty input, signing/check failures, candidate mutations and moved input refs
+fail closed. See [acceptance criteria](merge-safeguards.spec.md).
+`main` is the integration branch; absent `dev` and `master` remain unresolved.
+Local hooks are not server enforcement. Protected merge-queue CI is required
+for an authoritative result and must repeat checks if the merge result changes.

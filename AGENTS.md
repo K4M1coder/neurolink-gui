@@ -88,6 +88,20 @@ pnpm branch:new feature cli-runtime alice fix-stream-cancel
 Direct commits to `main` are prohibited. Domain and owner are mandatory in
 feature, bugfix, refactor, and docs branches.
 
+## Exact merge validation
+
+- Read [the merge specification](specs/merge-safeguards.spec.md).
+- Use `pnpm merge:check <target> <source>` on clean committed refs. This signs
+  and checks a temporary candidate; it never promotes a branch.
+- Use `pnpm checks` for the same complete check list on the current checkout.
+- For a release, use `pnpm merge:check <target> <source> --release`; this also
+  requires the unchanged `release:check` to pass on that candidate.
+- Record input, candidate and tree SHAs, commands, results and blockers.
+- Never infer `dev` or `master` from a request when those branches are absent.
+- Do not reset a branch after testing, bypass hooks/signatures, or claim local
+  hooks cover pushes, fast-forwards or every merge. Server rules and merge-queue
+  CI are required; see [operator guidance](docs/merge-safeguards.md).
+
 ## Root implementation policy
 
 - Apply KISS: prefer the smallest complete implementation that satisfies the

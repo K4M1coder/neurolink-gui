@@ -94,7 +94,17 @@ Install local hooks:
 
 ```bash
 npm exec --yes pnpm@10 -- prepare
-python -m pre_commit install
 ```
 
+Do not install another hook manager over the Husky launcher.
+
 The hook policy is progressively stricter for release and hotfix branches.
+
+Validate a proposed merge without updating any branch:
+
+```bash
+pnpm merge:check main <committed-source-ref>
+```
+
+See [merge safeguards](docs/merge-safeguards.md) for prerequisites, evidence,
+hook limitations, version reconciliation and required server protection.

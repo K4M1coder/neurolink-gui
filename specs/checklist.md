@@ -63,6 +63,18 @@ protection against direct Linux `write_config` IPC.
 - [ ] `npm exec --yes pnpm@10 -- release:check`
 - [ ] Packaged application smoke test, changelog, handoff and commits.
 
+## Merge governance
+
+- [x] Controlled global configuration and template hooks cannot run in synthetic
+      fixtures or candidate checks, on success or failure: four regressions.
+- [x] Caller signing, local synthetic hooks and sentinel preservation verified.
+- [x] Source `3efd324` at `0.1.5`: 29 targeted Git tests and the normal hook
+      passed (43 frontend, 29 Node, lint and Cargo check); coordinated main
+      index, recovery index and shared configuration remained unchanged.
+- [ ] Full checks on the integrated candidate. Earlier source checks passed
+      their commands but the fingerprint phase overlapped the manager's commit.
+- [ ] Linux CI and authorized server rulesets verified.
+
 Partial evidence (not sufficient to close the checks above): the isolated
 browser preview at 800×600 showed the account and configuration views;
 the local-note dialog received focus, trapped Shift+Tab and restored focus

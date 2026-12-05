@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readVersions, validateVersions } from './version.mjs'
+import { syntheticGitEnv } from './git-env.mjs'
 
 const versions = (version) => ({
   package: version,
@@ -35,8 +36,10 @@ describe('commit version policy', () => {
 
   it('reads the staged versions rather than unstaged working-tree edits', () => {
     const dir = mkdtempSync(join(tmpdir(), 'neurolink-version-test-'))
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')))
     try {
+      const template = join(dir, 'template')
+      mkdirSync(template)
+      const env = syntheticGitEnv(template)
       execFileSync('git', ['init', '--quiet', dir], { env })
       mkdirSync(join(dir, 'src-tauri'))
       writeFileSync(join(dir, 'package.json'), '{"version":"0.1.1"}')

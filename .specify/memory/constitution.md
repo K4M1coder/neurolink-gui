@@ -142,7 +142,8 @@ reach into another context's private state.
 
 ## 6. Branch and collaboration policy
 
-The public integration branch is `main`.
+The public integration branch is `main`. Absent `dev` or `master` branches
+must not be created or substituted without explicit user authorization.
 
 Allowed branch classes:
 
@@ -162,6 +163,14 @@ Rules:
   shared branches.
 - A branch must contain the domain and the owner.
 - Worktrees for separate users and domains must be independently resumable.
+- Before promotion, validate the exact merged tree with all project checks in
+  isolation, recording target/source/candidate/tree SHAs. Conflicts, failed
+  signing/checks or moved input refs invalidate the result. Never advance then
+  reset a shared branch to test it, or disable signatures to obtain a result.
+- Local hooks and successful local evidence do not enforce server updates.
+  Protected integration branches require non-bypassable server rules and CI
+  on the actual merge candidate, including merge-queue events. Pushes,
+  fast-forwards and alternate merge strategies require equivalent protection.
 - `create_branch` tooling must derive owner from GitHub or Git configuration,
   sanitize it, and reject reserved or ambiguous names.
 
@@ -206,7 +215,8 @@ when the owner has explicitly authorized the specific `x` change.
 
 ## 9. Pre-commit constitution
 
-Every branch is protected by a common hook plus branch-aware policy:
+Local commits use a common hook plus branch-aware policy. These hooks are
+advisory and do not guarantee protection of every commit, merge or push:
 
 - all branches: staged secret scan, block private-key patterns, validate
   changed-file boundaries, and reject direct commits to `main`;

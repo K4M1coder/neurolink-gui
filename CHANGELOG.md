@@ -10,6 +10,7 @@ constitution.
 
 ### Added
 
+- Signed, isolated merge-candidate preflight and merge-queue CI checks.
 - Tauri 2 desktop shell for Windows, Linux, and WSL.
 - Shell-free NeuroLink subprocess runner with streaming and cancellation.
 - Dynamic NeuroLink command-help discovery.
@@ -58,6 +59,9 @@ constitution.
 - Verify protected Git configuration and index even after failed synthetic
   subprocesses, retaining unexpected changes for diagnosis instead of deleting
   the affected fixture.
+- Isolate synthetic Git repositories and candidate checks from external Git
+  global/system configuration and templates while retaining caller signing.
+- Pin the Windows-compatible native packaging pre-build pnpm invocation.
 - Isolate Git version tests from inherited hook variables to prevent writes
   to another repository's configuration or index.
 - Keep newer provider and model discovery results when an older request

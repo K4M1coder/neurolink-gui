@@ -1,17 +1,20 @@
 import { it } from 'node:test'
 import { strict as assert } from 'node:assert'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { syntheticGitEnv } from './git-env.mjs'
 
 function withRepositorySentinel(run) {
   const dir = mkdtempSync(join(tmpdir(), 'neurolink-git-isolation-'))
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    !key.toUpperCase().startsWith('GIT_') && key !== 'NODE_TEST_CONTEXT'))
   let verified = false
   try {
+    const template = join(dir, 'template')
+    mkdirSync(template)
+    const env = syntheticGitEnv(template)
+    delete env.NODE_TEST_CONTEXT
     execFileSync('git', ['init', '--quiet', dir], { env })
     writeFileSync(join(dir, 'sentinel'), 'synthetic data')
     execFileSync('git', ['add', 'sentinel'], { cwd: dir, env })
