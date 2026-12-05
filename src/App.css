@@ -86,6 +86,12 @@ pre { height: calc(100vh - 310px); min-height: 220px; margin: 0; overflow: auto;
 .row-actions button { height: 32px; }
 .empty { margin: 40px 0; color: #8491aa; text-align: center; }
 .config-view { padding: 20px 24px; display: flex; flex-direction: column; min-height: 0; }
+.openai-form { display: grid; gap: 8px; max-width: 720px; margin-bottom: 32px; }
+.openai-form h2 { margin: 0 0 4px; }
+.openai-form p { margin: 4px 0; }
+.openai-form label { margin-top: 8px; }
+.openai-form input[type="file"] { height: auto; padding: 8px; }
+.openai-form button { margin-top: 8px; }
 .config-controls { display: grid; grid-template-columns: auto minmax(180px,.7fr) minmax(220px,1fr) auto auto; gap: 8px; }
 .config-controls button { margin: 0; }
 .config-status { min-height: 18px; color: #8491aa; font-size: 12px; }

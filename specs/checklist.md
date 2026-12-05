@@ -4,6 +4,27 @@ Earlier unit-test and package results did not demonstrate real NeuroLink
 integration, WSL configuration behavior or complete secret protection.
 These claims are superseded and require new evidence.
 
+- [x] OpenAI new-file creation: malformed input, collisions and permission
+      failures leave existing data unchanged; secrets never enter logs.
+- [ ] Imported and manually entered values produce a fresh configuration
+      read by NeuroLink 13.20.6 in an isolated subsequent process end-to-end
+      through the packaged UI. The UI IPC was mocked; native creation and
+      two fresh real CLI processes were tested separately.
+- [x] Platform permissions and mock UI rendering are verified or explicitly
+      reported as unavailable.
+- [x] `cargo test --offline --manifest-path src-tauri/Cargo.toml --locked
+      openai_create`: five Windows create tests passed; the optional real CLI
+      test was run separately with synthetic home and network blocked.
+- [x] `npm exec --yes pnpm@10 -- test`: 63 frontend and eight Git tests
+      passed after removing inherited `GIT_*` variables.
+- [x] `npm exec --yes pnpm@10 -- lint` and `npm exec --yes pnpm@10 -- build`
+      passed with Syft 1.34.1.
+- [x] `cargo test --offline --manifest-path src-tauri/Cargo.toml --locked`:
+      30 passed; the optional CLI and known Windows cancellation tests were
+      ignored in that run. The optional CLI test passed when run explicitly.
+- [x] Mocked browser preview at 800x600 and 1000x700: no horizontal overflow,
+      masked key, cleared key after mocked success, and WSL disabled.
+      This does not verify packaged Tauri IPC.
 - [x] `node --test scripts/git-hooks/isolation.check.mjs` verifies inherited
       Git directory, worktree, common directory and index variables cannot
       change a separate synthetic repository's configuration or index.
