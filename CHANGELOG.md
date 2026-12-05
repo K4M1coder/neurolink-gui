@@ -29,6 +29,8 @@ constitution.
 
 ### Changed
 
+- Keep the optional advanced command selector in Execute, not in the primary
+  installation and resource-management workflows.
 - Define command-free configuration, owned-instance lifecycle, verified harness
   connections and effective-configuration provenance as completion requirements.
 - Increment the application patch component for every commit; increment the
@@ -50,6 +52,9 @@ constitution.
 
 ### Fixed
 
+- Report individual environment inspection failures as unknown instead of
+  missing software; reject invalid version output and decode WSL UTF-16
+  distribution names without embedded NUL characters.
 - Verify protected Git configuration and index even after failed synthetic
   subprocesses, retaining unexpected changes for diagnosis instead of deleting
   the affected fixture.

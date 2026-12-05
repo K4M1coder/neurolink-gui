@@ -30,6 +30,9 @@ Complete each item only with observable verification evidence.
       and WSL; test the Linux concurrency explanation with synthetic data.
 - [ ] Establish a capability and source-of-truth matrix for the installed CLI,
       resource types, runtime and configuration formats.
+- [x] Expose individual environment probe failures as unknown rather than
+      absence, and decode WSL distribution names; test synthetic errors and
+      secret-safe messages.
 - [ ] Add failing process tests and repair discovery, streaming, status,
       cancellation and Windows/WSL executable selection.
 - [ ] Test and secure configuration paths, conflicts, backups and secrets.

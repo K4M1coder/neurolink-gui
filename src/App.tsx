@@ -34,6 +34,7 @@ interface EnvironmentStatus {
   npm: string | null
   neurolink: string | null
   wsl_distributions: string[]
+  issues?: Partial<Record<'node' | 'npm' | 'neurolink' | 'wsl', string>>
 }
 
 interface ConfigDocument {
@@ -234,7 +235,7 @@ function App() {
       })
       if (environmentRequest.current !== requestId) return
       setEnvironment(result)
-      setEnvironmentStatus('Environment checked')
+      setEnvironmentStatus(Object.keys(result.issues ?? {}).length ? 'Environment inspection incomplete' : 'Environment checked')
     } catch (error) {
       if (environmentRequest.current !== requestId) return
       setEnvironment(null)
@@ -251,7 +252,7 @@ function App() {
       .then((result) => {
         if (!active || environmentRequest.current !== requestId) return
         setEnvironment(result)
-        setEnvironmentStatus('Environment checked')
+        setEnvironmentStatus(Object.keys(result.issues ?? {}).length ? 'Environment inspection incomplete' : 'Environment checked')
       })
       .catch((error) => {
         if (!active || environmentRequest.current !== requestId) return
@@ -465,6 +466,10 @@ function App() {
   }
 
   const matches = (values: string[]) => values.some((value) => value.toLowerCase().includes(query.toLowerCase()))
+  const environmentVersion = (program: 'node' | 'npm' | 'neurolink') => {
+    if (!environment || environment.issues?.[program]) return 'Unknown'
+    return environment[program] || (program === 'neurolink' ? 'Not installed' : 'Not found')
+  }
   const filteredLogs = logs.filter((item) =>
     (logFilter === 'all' || item.status === logFilter) &&
     (!query || matches([item.message, item.category, item.runtime, item.status]))
@@ -515,15 +520,19 @@ function App() {
         <input id="distro" value={distro} onChange={(event) => updateContext(event.target.value, cwd)} placeholder="Windows native (leave empty)" />
         <label htmlFor="cwd">Working directory</label>
         <input id="cwd" value={cwd} onChange={(event) => updateContext(distro, event.target.value)} placeholder="Optional" />
-        <label htmlFor="command">Advanced command</label>
-        <select id="command" value={command} onChange={(event) => setCommand(event.target.value)}>
-          {(commands.length ? commands : [command]).map((item) => <option key={item} value={item}>{item}</option>)}
-        </select>
+        {activeView === 'execute' && (
+          <>
+            <label htmlFor="command">Advanced command</label>
+            <select id="command" value={command} onChange={(event) => setCommand(event.target.value)}>
+              {(commands.length ? commands : [command]).map((item) => <option key={item} value={item}>{item}</option>)}
+            </select>
+          </>
+        )}
       </aside>
 
       <section className="workspace">
         <header>
-          <div><span className="eyebrow">NeuroLink management</span><h1>{navItems.find(([view]) => view === activeView)?.[1]}</h1></div>
+          <div><h1>{navItems.find(([view]) => view === activeView)?.[1]}</h1></div>
           <span className={`status ${status === 'Running' ? 'running' : ''}`}>{status}</span>
         </header>
 
@@ -563,14 +572,17 @@ function App() {
         {activeView === 'install' && (
           <div className="management-view">
             <section className="management-card">
-              <div><span className="eyebrow">Runtime</span><h2>{distro ? `WSL — ${distro}` : environment?.runtime === 'linux' ? 'Linux' : environment?.runtime === 'windows' ? 'Windows' : 'Unknown runtime'}</h2><p>{environmentStatus}</p></div>
+              <div><h2>{distro ? `WSL — ${distro}` : environment?.runtime === 'linux' ? 'Linux' : environment?.runtime === 'windows' ? 'Windows' : 'Unknown runtime'}</h2><p>{environmentStatus}</p></div>
               <button type="button" className="secondary" onClick={refreshEnvironment}>Refresh</button>
             </section>
             <div className="status-grid">
-              <section><span>Node.js</span><strong>{environment ? environment.node || 'Not found' : 'Unknown'}</strong></section>
-              <section><span>npm</span><strong>{environment ? environment.npm || 'Not found' : 'Unknown'}</strong></section>
-              <section><span>NeuroLink</span><strong>{environment ? environment.neurolink || 'Not installed' : 'Unknown'}</strong></section>
+              <section><span>Node.js</span><strong>{environmentVersion('node')}</strong></section>
+              <section><span>npm</span><strong>{environmentVersion('npm')}</strong></section>
+              <section><span>NeuroLink</span><strong>{environmentVersion('neurolink')}</strong></section>
             </div>
+            {Object.entries(environment?.issues ?? {}).map(([program, issue]) => typeof issue === 'string' && (
+              <p key={program} role="alert">{program}: {redactPreview(issue)}. Retry with Refresh.</p>
+            ))}
             <section className="management-card actions-card">
               <button type="button" onClick={() => manageNeuroLink('install')} disabled={processRunning || !environment?.npm}>Install</button>
               <button type="button" className="secondary" onClick={() => manageNeuroLink('update')} disabled={processRunning || !environment?.neurolink}>Update</button>

@@ -105,6 +105,36 @@ it('keeps configuration saving unavailable on Linux after opening a file', async
   expect(vi.mocked(invoke).mock.calls.some(([command]) => command === 'write_config')).toBe(false)
 })
 
+it('reports failed individual environment probes without claiming software is absent', async () => {
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === 'inspect_environment') return {
+      runtime: 'windows', node: 'v22.0.0', npm: null, neurolink: null,
+      wsl_distributions: [],
+      issues: { npm: 'npm probe failed', neurolink: 'NeuroLink probe failed: api_key=fixture' },
+    }
+    if (command === 'discover_cli') return 'Commands:\n  generate  Generate'
+    throw new Error(`Unexpected synthetic IPC: ${command}`)
+  })
+  await act(async () => { button('Refresh').click() })
+  const statuses = [...container.querySelectorAll('.status-grid strong')].map((element) => element.textContent)
+  expect(statuses).toEqual(['v22.0.0', 'Unknown', 'Unknown'])
+  expect(container.textContent).toContain('npm probe failed')
+  expect(container.textContent).toContain('NeuroLink probe failed')
+  expect(container.textContent).not.toContain('api_key=fixture')
+  expect(container.textContent).not.toContain('Not installed')
+  expect(button('Install').disabled).toBe(true)
+  expect(button('Update').disabled).toBe(true)
+})
+
+it('keeps advanced command controls out of primary management workflows', async () => {
+  for (const view of ['Installation', 'Providers', 'Configuration', 'Users & accounts', 'Models', 'Logs']) {
+    await act(async () => { button(view).click() })
+    expect(container.querySelector('label[for="command"]')).toBeNull()
+  }
+  await act(async () => { button('Execute').click() })
+  expect(container.querySelector('label[for="command"]')?.textContent).toBe('Advanced command')
+})
+
 it.each([
   ['Providers', 'Discover providers', 'discover_providers',
     'NeuroLink Supported AI Providers\n│ New Provider │\n│ Setup: neurolink setup --provider new │',

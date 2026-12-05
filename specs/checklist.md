@@ -9,6 +9,15 @@ These claims are superseded and require new evidence.
 - [ ] Harness connection targets and changes are previewed, confirmed and
       recoverable, with compatibility verified for the selected NeuroLink version.
 - [ ] Effective configuration identifies sources, precedence and unknowns.
+- [x] Individual failed environment probes remain unknown, with redacted
+      messages and disabled dependent actions. Two synthetic UI cases failed
+      before the fix; all 11 shell UI tests and 4 targeted Rust environment
+      tests passed. Version probes reject nonzero exits, invalid UTF-8 and
+      non-version output. WSL UTF-16LE (with/without BOM) and UTF-8 names decode
+      without NULs; malformed encodings fail. Synthetic browser preview at
+      800x600 and 1000x700 shows both errors without horizontal overflow and no
+      advanced command selector. The selector remains available in Execute;
+      this is not native Tauri evidence.
 - [x] `node --test scripts/git-hooks/isolation.check.mjs` verifies inherited
       Git directory, worktree, common directory and index variables cannot
       change a separate synthetic repository's configuration or index.

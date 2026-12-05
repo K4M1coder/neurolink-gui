@@ -19,3 +19,14 @@ for the existing inherited-variable cases. Add regressions that deliberately
 modify only synthetic config or index before a failing child exits. Preserve
 unexpected differences and report their path; clean up only verified fixtures.
 Do not change the shared index, Git configuration, signing or real hooks.
+
+## Environment inspection reliability
+
+Preserve successful version results while returning explicit per-probe issues
+for launch, exit, empty-output and decoding failures. Show failed probes as
+unknown in Installation, with redacted issue details and existing retry control.
+Decode WSL distribution output as UTF-16LE when indicated, otherwise strict
+UTF-8. Verify failures with synthetic child processes and synthetic IPC before
+enabling any installation action.
+Keep the advanced command selector confined to Execute and verify its absence
+from Installation, Configuration and all resource management screens.

@@ -62,6 +62,7 @@ struct EnvironmentStatus {
     npm: Option<String>,
     neurolink: Option<String>,
     wsl_distributions: Vec<String>,
+    issues: HashMap<String, String>,
 }
 
 fn wsl_command(distro: &str, program: &str, args: &[&str]) -> Command {
@@ -71,53 +72,85 @@ fn wsl_command(distro: &str, program: &str, args: &[&str]) -> Command {
     command
 }
 
-fn command_output(command: &mut Command) -> Option<String> {
-    let output = command.output().ok()?;
+fn command_output(command: &mut Command) -> Result<String, String> {
+    command.env("NEUROLINK_DOTENV", "0");
+    let output = command.output().map_err(|error| format!("Unable to inspect version: {error}"))?;
     if !output.status.success() {
-        return None;
+        return Err(format!("Version inspection failed with exit status {}", output.status));
     }
-    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (!value.is_empty()).then_some(redact(&value))
+    let value = String::from_utf8(output.stdout)
+        .map_err(|_| "Version inspection returned invalid UTF-8".to_string())?;
+    let value = value.trim();
+    if !Regex::new(r"^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$").unwrap().is_match(value) {
+        return Err("Version inspection returned an unrecognized version".to_string());
+    }
+    Ok(value.to_string())
 }
 
-fn inspect_native_version(program: &str, args: &[&str]) -> Option<String> {
-    command_output(&mut Command::new(program).args(args))
+fn inspect_version(command: &mut Command, program: &str, issues: &mut HashMap<String, String>) -> Option<String> {
+    match command_output(command) {
+        Ok(version) => Some(version),
+        Err(error) => {
+            issues.insert(program.to_string(), error);
+            None
+        }
+    }
+}
+
+fn decode_wsl_distributions(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let text = if bytes.starts_with(&[0xff, 0xfe]) || bytes.contains(&0) {
+        if bytes.len() % 2 != 0 {
+            return Err("WSL distribution list contains invalid UTF-16".to_string());
+        }
+        let units: Vec<_> = bytes.chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+        String::from_utf16(&units).map_err(|_| "WSL distribution list contains invalid UTF-16".to_string())?
+    } else {
+        String::from_utf8(bytes.to_vec()).map_err(|_| "WSL distribution list contains invalid UTF-8".to_string())?
+    };
+    if text.contains('\0') {
+        return Err("WSL distribution names contain unexpected NUL characters".to_string());
+    }
+    Ok(text.trim_start_matches('\u{feff}').lines()
+        .map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect())
 }
 
 fn inspect_environment_status(distro: Option<String>) -> EnvironmentStatus {
     let runtime = if distro.is_some() { "wsl" } else if cfg!(windows) { "windows" } else { "linux" }.to_string();
+    let mut issues = HashMap::new();
     let (node, npm, neurolink) = if let Some(distro) = distro.as_deref() {
         (
-            command_output(&mut wsl_command(distro, "node", &["--version"])),
-            command_output(&mut wsl_command(distro, "npm", &["--version"])),
-            command_output(&mut wsl_command(distro, "neurolink", &["--version"])),
+            inspect_version(&mut wsl_command(distro, "node", &["--version"]), "node", &mut issues),
+            inspect_version(&mut wsl_command(distro, "npm", &["--version"]), "npm", &mut issues),
+            inspect_version(&mut wsl_command(distro, "env", &["NEUROLINK_DOTENV=0", "neurolink", "--version"]), "neurolink", &mut issues),
         )
     } else if cfg!(windows) {
         (
-            inspect_native_version("node.exe", &["--version"]),
-            inspect_native_version("npm.cmd", &["--version"]),
-            inspect_native_version("neurolink.cmd", &["--version"]),
+            inspect_version(&mut Command::new("node.exe").arg("--version"), "node", &mut issues),
+            inspect_version(&mut Command::new("npm.cmd").arg("--version"), "npm", &mut issues),
+            inspect_version(&mut Command::new("neurolink.cmd").arg("--version"), "neurolink", &mut issues),
         )
     } else {
         (
-            inspect_native_version("node", &["--version"]),
-            inspect_native_version("npm", &["--version"]),
-            inspect_native_version("neurolink", &["--version"]),
+            inspect_version(&mut Command::new("node").arg("--version"), "node", &mut issues),
+            inspect_version(&mut Command::new("npm").arg("--version"), "npm", &mut issues),
+            inspect_version(&mut Command::new("neurolink").arg("--version"), "neurolink", &mut issues),
         )
     };
 
     let mut wsl_distributions = Vec::new();
     if cfg!(windows) {
-        if let Some(output) = command_output(&mut {
-            let mut command = Command::new("wsl.exe");
-            command.arg("-l").arg("-q");
-            command
-        }) {
-            wsl_distributions = output
-                .lines()
-                .map(|line| line.trim().trim_end_matches('\0').to_string())
-                .filter(|line| !line.is_empty())
-                .collect();
+        let result = Command::new("wsl.exe").args(["-l", "-q"]).output()
+            .map_err(|error| format!("Unable to inspect WSL distributions: {error}"))
+            .and_then(|output| {
+                if !output.status.success() {
+                    return Err(format!("WSL distribution inspection failed with exit status {}", output.status));
+                }
+                decode_wsl_distributions(&output.stdout)
+            });
+        match result {
+            Ok(distributions) => wsl_distributions = distributions,
+            Err(error) => { issues.insert("wsl".to_string(), error); }
         }
     }
 
@@ -127,6 +160,7 @@ fn inspect_environment_status(distro: Option<String>) -> EnvironmentStatus {
         npm,
         neurolink,
         wsl_distributions,
+        issues,
     }
 }
 
@@ -686,7 +720,8 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_command, build_npm_command, cancel_cli_process, discover_cli, redact,
+        build_command, build_npm_command, cancel_cli_process, command_output,
+        decode_wsl_distributions, discover_cli, inspect_version, redact,
         read_cli_stream, send_cli_input_to, start_cli_process, start_cli_with_result, validate_config_content, write_native_config_checked, ProcessState,
         RunRequest,
     };
@@ -761,6 +796,48 @@ mod tests {
             }
             "tree-sentinel" => std::thread::sleep(Duration::from_secs(4)),
             _ => panic!("Unknown synthetic process mode"),
+        }
+    }
+
+    fn version_fixture(mode: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "tests::process_fixture", "--nocapture"])
+            .env("NEUROLINK_TEST_PROCESS_MODE", mode);
+        command
+    }
+
+    #[test]
+    fn environment_probe_reports_child_failure_without_exposing_output() {
+        let mut issues = HashMap::new();
+        assert_eq!(inspect_version(&mut version_fixture("failure"), "neurolink", &mut issues), None);
+        let error = issues.get("neurolink").unwrap();
+        assert!(error.contains("7"));
+        assert!(!error.contains("SYNTHETIC_FAILURE"));
+    }
+
+    #[test]
+    fn environment_probe_accepts_version_but_rejects_invalid_output() {
+        let mut command = Command::new(if cfg!(windows) { "node.exe" } else { "node" });
+        command.args(["-e", "process.stdout.write('v13.20.6')"]).env_remove("NODE_OPTIONS");
+        assert_eq!(command_output(&mut command).unwrap(), "v13.20.6");
+        assert!(command_output(&mut version_fixture("immediate")).unwrap_err().contains("unrecognized version"));
+        assert!(command_output(&mut version_fixture("invalid-utf8")).unwrap_err().contains("invalid UTF-8"));
+    }
+
+    #[test]
+    fn environment_decodes_wsl_names_without_nul_characters() {
+        let text = "Ubuntu-24.04\r\nDebian\r\n";
+        let bytes: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let expected = vec!["Ubuntu-24.04".to_string(), "Debian".to_string()];
+        assert_eq!(decode_wsl_distributions(&bytes).unwrap(), expected);
+        assert_eq!(decode_wsl_distributions(&[&[0xff, 0xfe][..], bytes.as_slice()].concat()).unwrap(), expected);
+        assert_eq!(decode_wsl_distributions(text.as_bytes()).unwrap(), expected);
+    }
+
+    #[test]
+    fn environment_rejects_malformed_distribution_output() {
+        for bytes in [vec![0xff, 0xfe, 0], vec![0xff, 0xfe, 0, 0xd8], vec![0xff], vec![0, 0]] {
+            assert!(decode_wsl_distributions(&bytes).is_err());
         }
     }
 

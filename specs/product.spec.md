@@ -21,6 +21,8 @@ NeuroLink instance, restarting after a confirmed stop, configuration import,
 structured editing and applying supported provider settings must be available
 through named controls and forms. An advanced runner is optional, not the
 completion criterion.
+Advanced command selectors belong only to Execute, not primary management
+screens.
 
 Only instances owned by the GUI may be stopped or restarted. The interface
 must distinguish a server from a proxy and unknown outcomes from success.
@@ -96,6 +98,9 @@ they must never cause shared worktrees or staged work to be reset.
 1. Selecting a runtime, distribution and working directory identifies the
    target of every discovery, mutation, configuration file and status.
    Results from different contexts are not mixed.
+   Failed version probes must identify their failure and show unknown status,
+   not claim that the software is absent. WSL distribution discovery must
+   decode its UTF-16 output without inserting NUL characters into names.
 2. Provider discovery displays the providers returned by that installation.
    Empty, loading, failure and unrecognized output are distinct states.
 3. Supported provider connections can be configured in forms, tested by an
