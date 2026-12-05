@@ -83,7 +83,7 @@ not a connectivity or key-validity test. Editing or removing these settings
 remains unavailable until safe file writes and effective-target ambiguity
 are handled.
 
-Direct configuration saves are refused on all platforms until safe conflict
+Saving existing configuration files is refused on all platforms until safe conflict
 handling and platform-specific permission preservation are established.
 A read followed by a rename cannot prevent a concurrent external writer
 from losing its update.
@@ -94,6 +94,32 @@ Git isolation verification must compare the protected repository configuration
 and index even when a synthetic child process fails. Unexpected differences
 must fail the check and retain the affected synthetic repository for diagnosis;
 they must never cause shared worktrees or staged work to be reset.
+
+### Bounded OpenAI creation workflow
+
+- The user selects an explicit existing target directory and can enter or
+  import OpenAI API key and optional model into a masked form. Validation
+  rejects malformed, multiline and unsupported input before any write.
+- Creation is supported only on native Windows fixed NTFS drives with no
+  reparse points in the directory path. Linux and WSL remain unavailable.
+  Import accepts only the two OpenAI entries and comments; unrelated fields
+  and duplicate entries are rejected rather than silently discarded.
+- Creating targets only a new `.env` in that directory. An existing file,
+  directory or link at that name must be refused without modifying it or
+  leaving other artifacts. Never overwrite or merge an existing file.
+- Credentials must not enter activity logs, error text or command arguments.
+  Secret-bearing files must be private from creation, with platform guarantees
+  verified before enabling creation; unsupported environments fail closed.
+- The form explains that inherited environment values, `DOTENV_CONFIG_PATH`
+  and `NEUROLINK_DOTENV` can override or disable the new file and that syntax
+  validation is not a provider connectivity test. Existing configuration
+  save restrictions remain in place.
+- Integration uses only isolated synthetic directories and credentials,
+  with no provider network access. A fresh NeuroLink 13.20.6 process must
+  read the generated settings on subsequent invocations, and failures,
+  collisions, permissions, import and UI masking must be covered.
+
+### Shared acceptance criteria
 
 1. Selecting a runtime, distribution and working directory identifies the
    target of every discovery, mutation, configuration file and status.

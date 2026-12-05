@@ -37,10 +37,18 @@ no longer shown; previously stored notes remain untouched in browser storage
 and are not applied to NeuroLink.
 
 The Configuration view can discover and open configuration files, validate
-JSON/YAML and export their contents. Saves are disabled on all runtimes:
+JSON/YAML and export their contents. Saving existing files is disabled on all runtimes:
 Linux replacement can race concurrent changes, and Windows and WSL lack
 established permission and conflict guarantees.
 Treat configuration files and raw exports as sensitive.
+
+A masked OpenAI form can create a new `.env` in an existing native Windows
+directory on a fixed NTFS drive, without links in its path. The new file is
+private to its owner and SYSTEM; an existing file is never replaced. Import
+accepts only `OPENAI_API_KEY`, optional `OPENAI_MODEL` and comments. Syntax
+validation is not a connection test. Inherited environment values,
+`DOTENV_CONFIG_PATH` and `NEUROLINK_DOTENV` can override or disable loading.
+Linux and WSL creation remain unavailable.
 
 The Logs view stores bounded activity records locally and supports status
 filtering, search, clearing, and JSON export. Existing logs from earlier

@@ -11,6 +11,7 @@ import { parseModelRegistry, type DiscoveredModel } from './lib/models'
 import { ACCOUNT_CHANGES_UNAVAILABLE, parseAccounts, type DiscoveredAccount } from './lib/accounts'
 import { cancelWhenReady, createProcessGate, processOutcome, runCli, sendProcessInput } from './lib/process'
 import { clearActivityLogs, processLogMessage, safeLogExport } from './lib/logs'
+import { parseOpenAIEnv, validateOpenAIConfig } from './lib/openai-config'
 import {
   loadLogs,
   makeId,
@@ -81,6 +82,13 @@ function App() {
   const [loadedConfig, setLoadedConfig] = useState<{ path: string; distro: string; content: string } | null>(null)
   const [configStatus, setConfigStatus] = useState('No configuration loaded')
   const configSelection = useRef(0)
+  const [openaiDirectory, setOpenaiDirectory] = useState('')
+  const [openaiKey, setOpenaiKey] = useState('')
+  const [openaiModel, setOpenaiModel] = useState('')
+  const [openaiStatus, setOpenaiStatus] = useState('')
+  const [openaiCreating, setOpenaiCreating] = useState(false)
+  const openaiCreateInProgress = useRef(false)
+  const openaiImportRequest = useRef(0)
 
   const [query, setQuery] = useState('')
   const [discoveredProviders, setDiscoveredProviders] = useState<DiscoveredProvider[] | null>(null)
@@ -114,6 +122,7 @@ function App() {
   }, [hasUnsavedConfig])
 
   const updateContext = (nextDistro: string, nextCwd: string) => {
+    if (openaiCreateInProgress.current) return
     if (hasUnsavedConfig &&
         !window.confirm('Changing the runtime or working directory will discard unsaved configuration edits. Continue?')) return
     if (nextDistro !== distro) {
@@ -122,6 +131,9 @@ function App() {
       setEnvironmentStatus('Checking local environment')
     }
     providerContext.current += 1
+    openaiImportRequest.current += 1
+    setOpenaiKey('')
+    setOpenaiStatus('')
     accountRequest.current += 1
     configSelection.current += 1
     setDistro(nextDistro)
@@ -465,6 +477,41 @@ function App() {
     }
   }
 
+  const createOpenAIConfig = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (openaiCreateInProgress.current) return
+    if (distro || environment?.runtime !== 'windows') {
+      setOpenaiStatus('Creation is available only on native Windows.')
+      return
+    }
+    if (!openaiDirectory.trim()) {
+      setOpenaiStatus('Choose an existing target directory.')
+      return
+    }
+    const validation = validateOpenAIConfig(openaiKey, openaiModel)
+    if (validation) {
+      setOpenaiStatus(validation)
+      return
+    }
+    openaiCreateInProgress.current = true
+    openaiImportRequest.current += 1
+    setOpenaiCreating(true)
+    setOpenaiStatus('Creating new configuration…')
+    try {
+      await invoke('create_openai_env', {
+        request: { directory: openaiDirectory, api_key: openaiKey, model: openaiModel, distro: distro || null },
+      })
+      setOpenaiKey('')
+      setOpenaiStatus('Created .env. The environment and dotenv settings may override or disable it; no connection was tested.')
+    } catch (error) {
+      const message = redactPreview(String(error)).replaceAll(openaiKey, '[REDACTED]')
+      setOpenaiStatus(`Creation failed: ${message}`)
+    } finally {
+      openaiCreateInProgress.current = false
+      setOpenaiCreating(false)
+    }
+  }
+
   const matches = (values: string[]) => values.some((value) => value.toLowerCase().includes(query.toLowerCase()))
   const environmentVersion = (program: 'node' | 'npm' | 'neurolink') => {
     if (!environment || environment.issues?.[program]) return 'Unknown'
@@ -517,9 +564,9 @@ function App() {
           ))}
         </nav>
         <label htmlFor="distro">WSL distribution</label>
-        <input id="distro" value={distro} onChange={(event) => updateContext(event.target.value, cwd)} placeholder="Windows native (leave empty)" />
+        <input id="distro" value={distro} onChange={(event) => updateContext(event.target.value, cwd)} placeholder="Windows native (leave empty)" disabled={openaiCreating} />
         <label htmlFor="cwd">Working directory</label>
-        <input id="cwd" value={cwd} onChange={(event) => updateContext(distro, event.target.value)} placeholder="Optional" />
+        <input id="cwd" value={cwd} onChange={(event) => updateContext(distro, event.target.value)} placeholder="Optional" disabled={openaiCreating} />
         {activeView === 'execute' && (
           <>
             <label htmlFor="command">Advanced command</label>
@@ -593,6 +640,40 @@ function App() {
 
         {activeView === 'config' && (
           <div className="config-view">
+            <form className="openai-form" onSubmit={(event) => void createOpenAIConfig(event)}>
+              <h2>Create a new OpenAI configuration</h2>
+              <p>Creates only a new .env in an existing native Windows directory on a local NTFS drive, without links in its path. An existing file is never replaced. The file contains your API key in plaintext. Linux and WSL creation are unavailable.</p>
+              <p>Inherited environment values take precedence. DOTENV_CONFIG_PATH can select another file and NEUROLINK_DOTENV can disable loading. Validation checks syntax, not connectivity.</p>
+              <label htmlFor="openai-directory">Target directory</label>
+              <input id="openai-directory" aria-label="OpenAI target directory" value={openaiDirectory} onChange={(event) => setOpenaiDirectory(event.target.value)} disabled={openaiCreating} />
+              <label htmlFor="openai-key">OpenAI API key</label>
+              <input id="openai-key" aria-label="OpenAI API key" type="password" autoComplete="off" value={openaiKey} onChange={(event) => { openaiImportRequest.current += 1; setOpenaiKey(event.target.value) }} disabled={openaiCreating} />
+              <label htmlFor="openai-model">Model (optional)</label>
+              <input id="openai-model" aria-label="OpenAI model" value={openaiModel} onChange={(event) => { openaiImportRequest.current += 1; setOpenaiModel(event.target.value) }} disabled={openaiCreating} />
+              <label htmlFor="openai-import">Import .env (OpenAI fields only)</label>
+              <input id="openai-import" aria-label="Import OpenAI dotenv" type="file" accept=".env,.txt" disabled={openaiCreating} onChange={async (event) => {
+                const file = event.target.files?.[0]
+                event.target.value = ''
+                if (!file) return
+                const request = ++openaiImportRequest.current
+                if (file.size > 65536) {
+                  setOpenaiStatus('Import is too large; choose a file smaller than 64 KiB.')
+                  return
+                }
+                try {
+                  const config = parseOpenAIEnv(await file.text())
+                  if (request !== openaiImportRequest.current) return
+                  setOpenaiKey(config.apiKey)
+                  setOpenaiModel(config.model)
+                  setOpenaiStatus('OpenAI fields imported into the form; no file has been created.')
+                } catch {
+                  if (request !== openaiImportRequest.current) return
+                  setOpenaiStatus('Import failed. Use only OPENAI_API_KEY and optional OPENAI_MODEL, without duplicate or invalid entries.')
+                }
+              }} />
+              <div><button type="submit" disabled={openaiCreating || Boolean(distro) || environment?.runtime !== 'windows'}>Create OpenAI configuration</button></div>
+              <p role="status">{openaiStatus}</p>
+            </form>
             <div className="config-controls">
               <button type="button" className="secondary" onClick={discoverConfigFiles}>Discover files</button>
               <select aria-label="Discovered configuration file" value={configPath} onChange={(event) => updateConfigPath(event.target.value)}>
@@ -604,7 +685,7 @@ function App() {
               <button type="button" className="secondary" disabled aria-describedby="config-save-limitation">Save with backup</button>
             </div>
             <p className="config-status" role="status">{configStatus}</p>
-            <p id="config-save-limitation">Saving Linux configuration is unavailable because concurrent changes can race the final replacement. Windows and WSL saves are also unavailable until safe writes are supported.</p>
+            <p id="config-save-limitation">Saving Linux configuration is unavailable because concurrent changes can race the final replacement. Editing existing Windows and WSL files is also unavailable until safe writes are supported.</p>
             <textarea className="config-editor" value={configContent} onChange={(event) => {
               configSelection.current += 1
               setConfigContent(event.target.value)

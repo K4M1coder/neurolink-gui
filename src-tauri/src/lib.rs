@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, State};
 
+#[cfg(windows)]
+mod openai_windows;
+
 struct ProcessState {
     children: Arc<Mutex<HashMap<String, Child>>>,
     stdin: Arc<Mutex<HashMap<String, Arc<Mutex<ChildStdin>>>>>,
@@ -41,6 +44,42 @@ struct ConfigRequest {
     content: Option<String>,
     expected_content: Option<String>,
     cwd: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OpenAIRequest {
+    directory: String,
+    api_key: String,
+    model: String,
+    distro: Option<String>,
+}
+
+#[tauri::command]
+fn create_openai_env(request: OpenAIRequest) -> Result<(), String> {
+    if request.distro.is_some() {
+        return Err("OpenAI configuration creation is unavailable for WSL".to_string());
+    }
+    let key = Regex::new(r"^sk-[A-Za-z0-9_-]{20,}$").expect("valid key pattern");
+    let model = Regex::new(r"^[A-Za-z0-9._-]+$").expect("valid model pattern");
+    if !key.is_match(&request.api_key) {
+        return Err("Invalid OpenAI API key syntax".to_string());
+    }
+    if !request.model.is_empty() && !model.is_match(&request.model) {
+        return Err("Invalid OpenAI model syntax".to_string());
+    }
+    let mut content = format!("OPENAI_API_KEY={}\n", request.api_key);
+    if !request.model.is_empty() {
+        content.push_str(&format!("OPENAI_MODEL={}\n", request.model));
+    }
+    #[cfg(windows)]
+    {
+        openai_windows::create(Path::new(&request.directory), content.as_bytes())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = content;
+        Err("OpenAI configuration creation is unavailable on this platform".to_string())
+    }
 }
 
 #[derive(Serialize)]
@@ -701,7 +740,8 @@ pub fn run() {
             manage_neurolink,
             list_config_files,
             read_config,
-            write_config
+            write_config,
+            create_openai_env
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -730,6 +770,8 @@ mod tests {
     use std::process::Command;
     use std::sync::{mpsc, Arc, Barrier, Mutex};
     use std::time::Duration;
+
+    const TEST_KEY: &str = concat!("sk-", "abcdefghijklmnopqrst");
 
     enum ProcessEvent {
         Output(String, String),
@@ -1270,6 +1312,242 @@ mod tests {
     fn rejects_invalid_yaml_before_config_write() {
         let error = validate_config_content("/tmp/neuro.yaml", "accounts: [").unwrap_err();
         assert!(error.contains("Invalid YAML configuration"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn openai_create_is_private_create_only_and_preserves_collision() {
+        let directory = std::env::temp_dir().join(format!("neurolink-openai-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let system_root = std::env::var_os("SystemRoot").unwrap();
+        let icacls = std::path::PathBuf::from(&system_root).join("System32").join("icacls.exe");
+        let acl_setup = Command::new(icacls)
+            .arg(&directory).args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+            .env_clear().env("SystemRoot", &system_root).output().unwrap();
+        assert!(acl_setup.status.success(), "Synthetic inherited ACL setup failed");
+        let key = "sk-abcdefghijklmnopqrst";
+        let request = || super::OpenAIRequest {
+            directory: directory.to_string_lossy().into_owned(),
+            api_key: String::from(key),
+            model: "synthetic-model".to_string(),
+            distro: None,
+        };
+        super::create_openai_env(request()).unwrap();
+        let target = directory.join(".env");
+        let original = format!("OPENAI_API_KEY={key}\nOPENAI_MODEL=synthetic-model\n");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
+        let powershell = std::path::PathBuf::from(&system_root)
+            .join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+        let acl_check = r#"
+            $ErrorActionPreference = 'Stop'
+            $acl = Get-Acl -LiteralPath $env:TEST_TARGET
+            $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            $owner = ([System.Security.Principal.NTAccount]::new($acl.Owner)).Translate(
+                [System.Security.Principal.SecurityIdentifier]).Value
+            if (-not $acl.AreAccessRulesProtected -or $owner -ne $user) { exit 1 }
+            $rules = @($acl.Access)
+            if ($rules.Count -ne 2) { exit 2 }
+            $sids = @($rules | ForEach-Object {
+                if ($_.IsInherited -or $_.AccessControlType -ne 'Allow') { exit 3 }
+                $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+            })
+            if ($sids -notcontains $user -or $sids -notcontains 'S-1-5-18') { exit 4 }
+        "#;
+        let acl = Command::new(powershell)
+            .args(["-NoProfile", "-NonInteractive", "-Command", acl_check])
+            .env_clear().env("SystemRoot", system_root).env("TEST_TARGET", &target)
+            .output().unwrap();
+        assert!(acl.status.success(), "Synthetic ACL verification failed: {}", String::from_utf8_lossy(&acl.stderr));
+        assert!(super::create_openai_env(request()).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        std::fs::remove_file(&target).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        assert!(super::create_openai_env(request()).is_err());
+        assert!(target.is_dir());
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        std::fs::remove_dir(target).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn openai_create_concurrent_requests_have_one_winner() {
+        let directory = std::env::temp_dir().join(format!("neurolink-openai-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let threads: Vec<_> = (0..2).map(|index| {
+            let directory = directory.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                super::create_openai_env(super::OpenAIRequest {
+                    directory: directory.to_string_lossy().into_owned(),
+                    api_key: String::from(TEST_KEY),
+                    model: format!("model-{index}"),
+                    distro: None,
+                })
+            })
+        }).collect();
+        let successes = threads.into_iter().map(|thread| thread.join().unwrap())
+            .filter(Result::is_ok).count();
+        assert_eq!(successes, 1);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        let content = std::fs::read_to_string(directory.join(".env")).unwrap();
+        assert!(content.ends_with("OPENAI_MODEL=model-0\n") || content.ends_with("OPENAI_MODEL=model-1\n"));
+        std::fs::remove_file(directory.join(".env")).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn openai_create_refuses_denied_directory_without_artifacts() {
+        let directory = std::env::temp_dir().join(format!("neurolink-openai-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let system_root = std::env::var_os("SystemRoot").unwrap();
+        let powershell = std::path::PathBuf::from(&system_root)
+            .join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+        let deny = r#"
+            $ErrorActionPreference = 'Stop'
+            $acl = Get-Acl -LiteralPath $env:TEST_TARGET
+            $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+                $user, 'CreateFiles', 'None', 'None', 'Deny')
+            $acl.AddAccessRule($rule)
+            Set-Acl -LiteralPath $env:TEST_TARGET -AclObject $acl
+        "#;
+        let setup = Command::new(powershell)
+            .args(["-NoProfile", "-NonInteractive", "-Command", deny])
+            .env_clear().env("SystemRoot", system_root).env("TEST_TARGET", &directory)
+            .output().unwrap();
+        assert!(setup.status.success(), "Synthetic permission setup failed");
+        let result = super::create_openai_env(super::OpenAIRequest {
+            directory: directory.to_string_lossy().into_owned(),
+            api_key: String::from(TEST_KEY),
+            model: String::new(),
+            distro: None,
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn openai_create_refuses_junction_target_without_creating_any_files() {
+        let directory = std::env::temp_dir().join(format!("neurolink-openai-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let real = directory.join("real");
+        let junction = directory.join("junction");
+        std::fs::create_dir(&real).unwrap();
+        let system_root = std::env::var_os("SystemRoot").unwrap();
+        let powershell = std::path::PathBuf::from(&system_root)
+            .join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+        let result = Command::new(powershell)
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                "New-Item -ItemType Junction -Path $env:TEST_LINK -Target $env:TEST_REAL -ErrorAction Stop | Out-Null"])
+            .env_clear().env("SystemRoot", system_root)
+            .env("TEST_LINK", &junction).env("TEST_REAL", &real).output().unwrap();
+        assert!(result.status.success(), "Synthetic junction setup failed");
+        let result = super::create_openai_env(super::OpenAIRequest {
+            directory: junction.to_string_lossy().into_owned(),
+            api_key: String::from(TEST_KEY),
+            model: String::new(),
+            distro: None,
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0);
+        std::fs::remove_dir(junction).unwrap();
+        let target = directory.join(".env");
+        let result = Command::new(std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe"))
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                "New-Item -ItemType Junction -Path $env:TEST_LINK -Target $env:TEST_REAL -ErrorAction Stop | Out-Null"])
+            .env_clear().env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+            .env("TEST_LINK", &target).env("TEST_REAL", &real).output().unwrap();
+        assert!(result.status.success(), "Synthetic junction setup failed");
+        assert!(super::create_openai_env(super::OpenAIRequest {
+            directory: directory.to_string_lossy().into_owned(),
+            api_key: String::from(TEST_KEY),
+            model: String::new(),
+            distro: None,
+        }).is_err());
+        assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+        std::fs::remove_dir(target).unwrap();
+        std::fs::remove_dir(real).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an explicitly supplied local NeuroLink 13.20.6 installation and Node executable"]
+    fn openai_create_is_read_by_fresh_neurolink_processes() {
+        let package = std::path::PathBuf::from(std::env::var_os("NEUROLINK_TEST_PACKAGE").unwrap());
+        let node = std::path::PathBuf::from(std::env::var_os("NEUROLINK_TEST_NODE").unwrap());
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(package.join("package.json")).unwrap(),
+        ).unwrap();
+        assert_eq!(manifest["version"], "13.20.6");
+        let directory = std::env::temp_dir().join(format!("neurolink-openai-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let project = directory.join("project");
+        let home = directory.join("home");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(&home).unwrap();
+        let preload = directory.join("network-block.cjs");
+        std::fs::write(&preload, r#"
+            const fail = () => { throw new Error('network blocked in synthetic test') }
+            require('node:net').Socket.prototype.connect = fail
+            require('node:dgram').Socket.prototype.send = fail
+            globalThis.fetch = fail
+        "#).unwrap();
+        super::create_openai_env(super::OpenAIRequest {
+            directory: project.to_string_lossy().into_owned(),
+            api_key: String::from(TEST_KEY),
+            model: "synthetic-model".to_string(),
+            distro: None,
+        }).unwrap();
+        for _ in 0..2 {
+            let output = Command::new(&node)
+                .arg("--require").arg(&preload)
+                .arg(package.join("dist").join("cli").join("index.js"))
+                .args(["setup", "openai", "--check"])
+                .env_clear()
+                .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+                .env("HOME", &home).env("USERPROFILE", &home)
+                .env("APPDATA", &home).env("LOCALAPPDATA", &home)
+                .env("TEMP", &directory).env("TMP", &directory)
+                .current_dir(&project).output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "Synthetic NeuroLink check failed");
+            assert!(stdout.contains("OpenAI setup complete"));
+            assert!(stdout.contains("synthetic-model"));
+            assert!(!stdout.contains("sk-abcdefghijklmnopqrst"));
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn openai_create_rejects_bad_input_and_wsl_without_artifacts() {
+        let directory = std::env::temp_dir().join(format!("neurolink-openai-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        for (api_key, model, distro) in [
+            ("sk-invalid", "", None),
+            ("sk-abcdefghijklmnopqrst", "bad\ninjection", None),
+            ("sk-abcdefghijklmnopqrst", "", Some("synthetic-wsl".to_string())),
+        ] {
+            let result = super::create_openai_env(super::OpenAIRequest {
+                directory: directory.to_string_lossy().into_owned(),
+                api_key: String::from(api_key),
+                model: model.to_string(),
+                distro,
+            });
+            let error = result.unwrap_err();
+            assert!(!error.contains(api_key));
+            assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
+        }
+        std::fs::remove_dir(directory).unwrap();
     }
 
     #[test]

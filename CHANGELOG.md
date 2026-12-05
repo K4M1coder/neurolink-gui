@@ -11,6 +11,8 @@ constitution.
 ### Added
 
 - Signed, isolated merge-candidate preflight and merge-queue CI checks.
+- Create a new OpenAI `.env` from a masked form or a strict OpenAI-only
+  import in an explicitly selected native Windows NTFS directory.
 - Tauri 2 desktop shell for Windows, Linux, and WSL.
 - Shell-free NeuroLink subprocess runner with streaming and cancellation.
 - Dynamic NeuroLink command-help discovery.
@@ -93,6 +95,9 @@ constitution.
 
 ### Security
 
+- Protect new OpenAI files with a private Windows ACL, refuse collisions and
+  reparse-point paths, and leave existing configuration writes disabled.
+  OpenAI creation is unavailable on Linux and WSL.
 - Disable configuration saves on all platforms until their file permission and
   conflict handling guarantees are implemented; raw configuration viewing,
   exporting and backup creation require warnings.

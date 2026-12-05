@@ -13,6 +13,11 @@ Complete each item only with observable verification evidence.
       without modifying pre-existing client configuration during tests.
 - [ ] Show effective configuration provenance and precedence; explicitly mark
       unknown values and verify secret masking and export behavior.
+- [x] Verify NeuroLink 13.20.6 dotenv and proxy contracts in synthetic
+      isolated processes without provider network access.
+- [x] Add failing create-only, collision, permission, import and form tests.
+- [x] Implement a masked OpenAI form and safe, new-file-only creation.
+- [x] Verify fresh-process readback, failure handling and mock UI rendering.
 - [x] Isolate Git test subprocesses from inherited repository and index
       variables; prove a synthetic hook environment cannot change a separate
       repository's configuration or index, then record the agent safety rule.
