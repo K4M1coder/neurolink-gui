@@ -2,11 +2,11 @@ import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readVersions, validateVersions } from './version.mjs'
-import { cleanGitEnv } from './git-env.mjs'
+import { checkGitEnv } from './git-env.mjs'
 
 export function checkCandidateVersion(root) {
   const git = (args) => execFileSync('git', args, {
-    cwd: root, env: cleanGitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: root, env: checkGitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
   const previous = readVersions(git, 'HEAD^1:').package
   const versions = readVersions(git, 'HEAD:')

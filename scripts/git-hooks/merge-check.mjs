@@ -1,15 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runCommand } from './project-checks.mjs'
-import { cleanGitEnv } from './git-env.mjs'
+import { checkGitEnv, syntheticGitEnv } from './git-env.mjs'
 
-function git(cwd, args, input) {
+function git(cwd, args, input, env) {
   try {
     return execFileSync('git', args, {
-      cwd, input, env: cleanGitEnv(), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+      cwd, input, env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
       maxBuffer: 10 * 1024 * 1024,
     }).trim()
   } catch (error) {
@@ -17,39 +17,46 @@ function git(cwd, args, input) {
   }
 }
 
-function validateCandidate(cwd, release) {
+function validateCandidate(cwd, release, env) {
   const install = 'pnpm install --frozen-lockfile'
   const checks = release ? 'pnpm checks:release' : 'pnpm checks'
-  runCommand(install, cwd)
-  runCommand(checks, cwd)
+  runCommand(install, cwd, env)
+  runCommand(checks, cwd, env)
   return [install, checks]
 }
 
-export function checkMerge({ root, target, source, release = false, validate = (cwd) => validateCandidate(cwd, release) }) {
-  root = git(root, ['rev-parse', '--show-toplevel'])
-  if (git(root, ['--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=normal'])) {
+export function checkMerge({ root, target, source, release = false, callerEnv = checkGitEnv(), validate = (cwd, env) => validateCandidate(cwd, release, env) }) {
+  const callerGit = (args, input) => git(root, args, input, callerEnv)
+  root = callerGit(['rev-parse', '--show-toplevel'])
+  if (callerGit(['--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=normal'])) {
     throw new Error('merge:check requires a clean working tree and index; commit or preserve your work first.')
   }
-  const resolveCommit = (ref) => git(root, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`])
+  const resolveCommit = (ref) => callerGit(['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`])
   const targetSha = resolveCommit(target)
   const sourceSha = resolveCommit(source)
   if (targetSha === sourceSha) {
     throw new Error('Target and source are the same commit; no two-parent merge candidate exists.')
   }
-  const tree = git(root, ['merge-tree', '--write-tree', targetSha, sourceSha]).split('\n')[0]
-  const candidate = git(root, ['commit-tree', '-S', tree, '-p', targetSha, '-p', sourceSha],
+  const tree = callerGit(['merge-tree', '--write-tree', targetSha, sourceSha]).split('\n')[0]
+  const candidate = callerGit(['commit-tree', '-S', tree, '-p', targetSha, '-p', sourceSha],
     `Merge validation candidate\n\nTarget: ${targetSha}\nSource: ${sourceSha}\n`)
   const report = { target: targetSha, source: sourceSha, candidate, tree }
   console.log(`merge:check candidate ${JSON.stringify(report)}`)
 
   const scratch = mkdtempSync(join(tmpdir(), 'neurolink-merge-check-'))
   try {
-    git(scratch, ['init', '--quiet'])
-    git(scratch, ['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--', root, candidate])
-    git(scratch, ['checkout', '--quiet', '--detach', candidate])
-    report.commands = validate(scratch)
-    const changed = git(scratch, ['status', '--porcelain=v1', '--untracked-files=normal'])
-    if (git(scratch, ['rev-parse', 'HEAD']) !== candidate || changed) {
+    const template = join(scratch, 'template')
+    const worktree = join(scratch, 'worktree')
+    mkdirSync(template)
+    mkdirSync(worktree)
+    const env = syntheticGitEnv(template)
+    const scratchGit = (args) => git(worktree, args, undefined, env)
+    scratchGit(['init', '--quiet'])
+    scratchGit(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--', root, candidate])
+    scratchGit(['checkout', '--quiet', '--detach', candidate])
+    report.commands = validate(worktree, env)
+    const changed = scratchGit(['status', '--porcelain=v1', '--untracked-files=normal'])
+    if (scratchGit(['rev-parse', 'HEAD']) !== candidate || changed) {
       throw new Error(`Candidate content or HEAD changed during checks; evidence is invalid.${changed ? `\n${changed}` : ''}`)
     }
     if (resolveCommit(target) !== targetSha || resolveCommit(source) !== sourceSha) {

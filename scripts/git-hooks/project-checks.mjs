@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { cleanGitEnv } from './git-env.mjs'
+import { checkGitEnv } from './git-env.mjs'
 
 export const CHECKS = Object.freeze([
   'node scripts/git-hooks/check-candidate.mjs',
@@ -15,11 +15,11 @@ export const CHECKS = Object.freeze([
 ])
 
 // Only fixed repository commands belong here; refs never enter a shell.
-export function runCommand(command, cwd) {
+export function runCommand(command, cwd, env = checkGitEnv()) {
   console.log(`> ${command}`)
   const result = process.platform === 'win32'
-    ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command], { cwd, env: cleanGitEnv(), stdio: 'inherit' })
-    : spawnSync('/bin/sh', ['-c', command], { cwd, env: cleanGitEnv(), stdio: 'inherit' })
+    ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command], { cwd, env, stdio: 'inherit' })
+    : spawnSync('/bin/sh', ['-c', command], { cwd, env, stdio: 'inherit' })
   if (result.error || result.signal || result.status !== 0) {
     throw new Error(`${command} failed: ${result.error?.message || result.signal || `exit ${result.status}`}`)
   }

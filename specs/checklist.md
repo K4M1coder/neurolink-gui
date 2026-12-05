@@ -6,6 +6,16 @@ These claims are superseded and require new evidence.
 
 ## Merge governance
 
+- [x] Controlled global configuration and template hooks cannot run in synthetic
+      fixtures or candidate checks, on success or failure: four regressions.
+- [x] Caller signing from global config, local synthetic hooks and sentinel
+      config/index preservation verified by Git regression tests.
+- [x] `node --test scripts/git-hooks/version.check.mjs
+      scripts/git-hooks/isolation.check.mjs scripts/git-hooks/merge-check.node-test.mjs`:
+      29 passed with the coordinated main, recovery and config fingerprints.
+- [ ] Full project checks on the final integrated candidate; the earlier full
+      run passed its commands but its concurrent-index fingerprint phase failed.
+- [ ] Actual project hook execution verified during the signed follow-up commit.
 - [x] Named contaminated-environment test and real synthetic pre-commit hook
       passed; sentinel config, index, refs and file compared even on failure.
 - [x] Recovery index and shared config SHA-256 remained unchanged after tests.

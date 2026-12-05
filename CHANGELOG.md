@@ -49,6 +49,8 @@ constitution.
 
 ### Fixed
 
+- Isolate synthetic Git repositories and candidate checks from external Git
+  global/system configuration and templates while retaining caller signing.
 - Pin the Windows-compatible native packaging pre-build pnpm invocation.
 - Isolate Git version tests from inherited hook variables to prevent writes
   to another repository's configuration or index.

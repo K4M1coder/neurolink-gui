@@ -33,6 +33,13 @@ The existing isolated work branch is the only branch that may receive commits.
    `GIT_*` variable, case-insensitively. Under a real hook invocation and
    deliberately contaminated environment, a separate sentinel repository's
    config, index, refs and worktree remain byte-for-byte unchanged.
+10. Synthetic repositories and candidate checks do not inherit external Git
+    global/system configuration or templates, including external hook paths.
+    Test global hooks and template hooks with controlled markers, including
+    successful and failed checks, while comparing sentinel config and index.
+    Local hooks intentionally installed in synthetic repositories remain active.
+    Caller Git configuration and signing remain available for the real signed
+    candidate; the project's real pre-commit hook is never bypassed.
 
 ## Plan
 
@@ -45,6 +52,9 @@ Do not use reset, merge, shared worktree configuration or ref updates in the
 validation command.
 One fixed check list is shared by the validation command and CI. Existing
 pre-commit policy remains active and unchanged; governance tests also run in CI.
+For temporary repositories use a controlled Git profile and empty owned
+template, explicitly propagated to their check subprocesses. Do not isolate
+the caller's merge-tree and commit-tree signing configuration.
 
 ## Non-goals
 

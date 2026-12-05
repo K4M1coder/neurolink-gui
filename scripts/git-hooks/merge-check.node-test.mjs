@@ -3,18 +3,24 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { after, test } from 'node:test'
-import { checkMerge } from './merge-check.mjs'
+import { checkMerge as checkMergeWithEnv } from './merge-check.mjs'
 import { runChecks, runCommand } from './project-checks.mjs'
 import { checkCandidateVersion } from './check-candidate.mjs'
-import { cleanGitEnv } from './git-env.mjs'
-
-const fixtureEnv = cleanGitEnv()
+import { syntheticGitEnv } from './git-env.mjs'
 
 const fixtures = mkdtempSync(join(tmpdir(), 'neurolink-guard-tests-'))
+const template = join(fixtures, 'empty-template')
+mkdirSync(template)
+const fixtureEnv = syntheticGitEnv(template)
 const key = join(fixtures, 'signing-key')
 execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key])
 after(() => rmSync(fixtures, { recursive: true, force: true }))
+
+function checkMerge(options) {
+  return checkMergeWithEnv({ ...options, callerEnv: fixtureEnv })
+}
 
 function git(root, ...args) {
   return execFileSync('git', args, { cwd: root, env: fixtureEnv, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim()
@@ -286,6 +292,101 @@ test('concurrent equal branch versions reject a new merge commit until reconcile
   })
 })
 
+test('caller global signing configuration remains available while candidate checks stay isolated', () => {
+  const root = fixture()
+  for (const setting of ['user.signingkey', 'gpg.format', 'gpg.ssh.program']) {
+    git(root, 'config', '--unset', setting)
+  }
+  const profile = mkdtempSync(join(fixtures, 'caller-profile-'))
+  const signingKey = key.replaceAll('\\', '/')
+  writeFileSync(join(profile, '.gitconfig'), `[user]\n\tsigningKey = "${signingKey}"\n[gpg]\n\tformat = ssh\n[gpg "ssh"]\n\tprogram = ssh-keygen\n`)
+  const previous = {
+    HOME: process.env.HOME,
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+    NEUROLINK_SYNTHETIC_GIT_TEMPLATE: process.env.NEUROLINK_SYNTHETIC_GIT_TEMPLATE,
+  }
+  process.env.HOME = profile
+  process.env.XDG_CONFIG_HOME = join(profile, 'xdg')
+  delete process.env.NEUROLINK_SYNTHETIC_GIT_TEMPLATE
+  try {
+    const report = checkMergeWithEnv({
+      root, target: 'main', source: 'source',
+      validate(cwd, env) {
+        const module = pathToFileURL(resolve('scripts/git-hooks/git-env.mjs')).href
+        const script = [
+          `import { checkGitEnv } from ${JSON.stringify(module)}`,
+          "import { spawnSync } from 'node:child_process'",
+          "const env = checkGitEnv({ ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.bare', GIT_CONFIG_VALUE_0: 'true' })",
+          "const global = spawnSync('git', ['config', '--global', '--get', 'user.signingkey'], { env })",
+          "const local = spawnSync('git', ['rev-parse', '--is-bare-repository'], { env, encoding: 'utf8' })",
+          "if (global.status !== 1 || local.status !== 0 || local.stdout.trim() !== 'false') process.exit(1)",
+        ].join(';')
+        const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd, env, encoding: 'utf8' })
+        assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`)
+        return ['isolated child profile']
+      },
+    })
+    const signers = join(profile, 'allowed-signers')
+    writeFileSync(signers, `guard@example.invalid ${readFileSync(`${key}.pub`, 'utf8')}`)
+    git(root, '-c', `gpg.ssh.allowedSignersFile=${signers}`, 'verify-commit', report.candidate)
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+})
+
+for (const kind of ['global-hooks', 'template-hooks']) {
+  for (const [scenario, selected] of [
+    ['success', 'validates the signed combined tree in an independent detached repository without advancing refs'],
+    ['failure', 'a check failing only on the combined tree fails closed and cleans up'],
+  ]) {
+    test(`external Git profiles and templates: ${kind}, ${scenario}`, () => {
+      const sentinel = fixture()
+      const config = join(sentinel, '.git', 'config')
+      const index = join(sentinel, '.git', 'index')
+      const before = { config: readFileSync(config), index: readFileSync(index) }
+      try {
+        const profile = mkdtempSync(join(fixtures, 'external-profile-'))
+        const hookDir = join(profile, 'hooks')
+        const template = join(profile, 'template')
+        const templateHooks = join(template, 'hooks')
+        const marker = join(profile, 'external-hook-ran')
+        mkdirSync(hookDir)
+        mkdirSync(templateHooks, { recursive: true })
+        for (const directory of [hookDir, templateHooks]) {
+          for (const name of ['pre-commit', 'post-checkout']) {
+            const hook = join(directory, name)
+            writeFileSync(hook, '#!/bin/sh\nprintf invoked >> "$EXTERNAL_HOOK_MARKER"\n')
+            chmodSync(hook, 0o755)
+          }
+        }
+        const path = (value) => value.replaceAll('\\', '/')
+        writeFileSync(join(profile, '.gitconfig'), kind === 'global-hooks'
+          ? `[core]\n\thooksPath = "${path(hookDir)}"\n`
+          : `[init]\n\ttemplateDir = "${path(template)}"\n`)
+        const env = {
+          ...fixtureEnv,
+          HOME: profile,
+          XDG_CONFIG_HOME: join(profile, 'xdg'),
+          EXTERNAL_HOOK_MARKER: marker,
+        }
+        delete env.NODE_TEST_CONTEXT
+        const result = spawnSync(process.execPath, [
+          '--test', `--test-name-pattern=^${selected}$`,
+          resolve('scripts/git-hooks/merge-check.node-test.mjs'),
+        ], { cwd: process.cwd(), env, encoding: 'utf8' })
+        assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)
+        assert.ok(result.stdout.includes(`✔ ${selected}`), result.stdout)
+        assert.equal(existsSync(marker), false, `${kind} ran during ${scenario}`)
+      } finally {
+        assert.deepEqual({ config: readFileSync(config), index: readFileSync(index) }, before)
+      }
+    })
+  }
+}
+
 test('hook-inherited Git environment cannot touch another repository', () => {
   const sentinel = fixture()
   const config = join(sentinel, '.git', 'config')
@@ -330,6 +431,7 @@ test('a real pre-commit hook cannot redirect synthetic Git operations into a sen
   const caller = fixture()
   const hooks = join(caller, '.git', 'hooks')
   const hook = join(hooks, 'pre-commit')
+  mkdirSync(hooks)
   git(caller, 'config', 'core.hooksPath', hooks)
   writeFileSync(hook, [
     '#!/bin/sh',

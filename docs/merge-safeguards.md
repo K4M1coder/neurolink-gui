@@ -27,7 +27,11 @@ The driver:
    configured signing provider must succeed. There is no unsigned fallback.
    This is a validation object, not a branch commit or release.
 4. Fetches that object into a new temporary independent repository and checks
-   it out detached. No existing worktree, branch ref or index is changed.
+   it out detached. The temporary repository and its check subprocesses use
+   an owned empty Git template and ignore external global and system Git
+   configuration. Local hooks installed in that repository remain active.
+   The caller's Git configuration is retained for candidate signing.
+   No existing worktree, branch ref or index is changed by the driver.
 5. Runs `pnpm install --frozen-lockfile`, then `pnpm checks`. This includes
    candidate version validation, governance tests, application tests, lint,
    SBOM generation tests, frontend build, locked Rust tests, standalone
@@ -118,6 +122,9 @@ for every automatic merge. This batch does not add a misleading merge hook.
 Git also exports repository-local variables to hooks. Tests that create another
 repository must clear every inherited `GIT_*` variable for its Git subprocesses;
 otherwise a fixture can modify the caller's index even while its tests pass.
+Synthetic Git subprocesses must also exclude external global and system
+configuration and templates; clearing `GIT_*` alone does not isolate them.
+This isolation is not a reason to disable the actual project hook.
 Verify the committed tree after a hook-checked commit, not just its exit status.
 
 ## Required server protection (not configured by this change)

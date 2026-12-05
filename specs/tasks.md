@@ -5,6 +5,15 @@ Complete each item only with observable verification evidence.
 
 ## Bounded merge governance on `9e1ad0f`
 
+### Synthetic Git profile follow-up
+
+- [x] Specify and reproduce external global hook and template contamination.
+- [x] Isolate synthetic repositories and their descendants without bypassing
+      the project hook or caller signing; keep local synthetic hooks active.
+- [x] Verify success and failure sentinel fingerprints; targeted Git tests
+      pass with protected fingerprints on the coordinated baseline.
+- [ ] Sign a new patch-version commit on this branch; preserve other worktrees.
+
 - [x] Resume the requested base and preserve recovery and shared metadata.
 - [x] Specify candidate acceptance and prove the contaminated-environment RED.
 - [x] Clear all inherited `GIT_*`; prove real-hook and environment isolation.
@@ -13,8 +22,8 @@ Complete each item only with observable verification evidence.
 - [ ] Verify `0.1.4` staged versions, active hooks and coherent signed commit.
 - [ ] Verify full signed candidate and protected fingerprints after each phase.
 
-The parallel `acb30a3` is not imported; the owner will reconcile integration
-to `0.1.6`. Neither absent `dev` nor `master` is created or substituted.
+Parallel work is not imported; the owner will reconcile integration versions.
+Neither absent `dev` nor `master` is created or substituted.
 
 - [x] Isolate Git test subprocesses from inherited repository and index
       variables; prove a synthetic hook environment cannot change a separate
