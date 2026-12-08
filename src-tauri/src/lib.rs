@@ -11,6 +11,7 @@ use tauri::{Emitter, State};
 
 #[cfg(windows)]
 mod openai_windows;
+mod startup_profile;
 
 struct ProcessState {
     children: Arc<Mutex<HashMap<String, Child>>>,
@@ -56,6 +57,7 @@ struct OpenAIRequest {
 
 #[tauri::command]
 fn create_openai_env(request: OpenAIRequest) -> Result<(), String> {
+    startup_profile::check_path(Path::new(&request.directory))?;
     if request.distro.is_some() {
         return Err("OpenAI configuration creation is unavailable for WSL".to_string());
     }
@@ -157,6 +159,12 @@ fn decode_wsl_distributions(bytes: &[u8]) -> Result<Vec<String>, String> {
 fn inspect_environment_status(distro: Option<String>) -> EnvironmentStatus {
     let runtime = if distro.is_some() { "wsl" } else if cfg!(windows) { "windows" } else { "linux" }.to_string();
     let mut issues = HashMap::new();
+    if let Err(error) = startup_profile::check_native(distro.as_deref()) {
+        for program in ["node", "npm", "neurolink", "wsl"] {
+            issues.insert(program.to_string(), error.clone());
+        }
+        return EnvironmentStatus { runtime, node: None, npm: None, neurolink: None, wsl_distributions: Vec::new(), issues };
+    }
     let (node, npm, neurolink) = if let Some(distro) = distro.as_deref() {
         (
             inspect_version(&mut wsl_command(distro, "node", &["--version"]), "node", &mut issues),
@@ -178,7 +186,9 @@ fn inspect_environment_status(distro: Option<String>) -> EnvironmentStatus {
     };
 
     let mut wsl_distributions = Vec::new();
-    if cfg!(windows) {
+    if startup_profile::active() {
+        issues.insert("wsl".into(), "WSL discovery is unavailable in an isolated native test profile".into());
+    } else if cfg!(windows) {
         let result = Command::new("wsl.exe").args(["-l", "-q"]).output()
             .map_err(|error| format!("Unable to inspect WSL distributions: {error}"))
             .and_then(|output| {
@@ -204,6 +214,7 @@ fn inspect_environment_status(distro: Option<String>) -> EnvironmentStatus {
 }
 
 fn build_npm_command(action: &str, distro: Option<&str>) -> Result<Command, String> {
+    startup_profile::check_native(distro)?;
     let mut arguments = match action {
         "install" => vec!["install".to_string(), "-g".to_string(), "@juspay/neurolink".to_string()],
         "update" => vec!["update".to_string(), "-g".to_string(), "@juspay/neurolink".to_string()],
@@ -318,6 +329,8 @@ print('\n'.join(p for p in sorted(set(paths)) if os.path.isfile(p)))"#;
 
 #[tauri::command]
 fn list_config_files(request: ConfigRequest) -> Result<Vec<String>, String> {
+    startup_profile::check_native(request.distro.as_deref())?;
+    if let Some(cwd) = request.cwd.as_deref() { startup_profile::check_path(Path::new(cwd))?; }
     if let Some(distro) = request.distro.as_deref() {
         wsl_config_candidates(distro, request.cwd.as_deref())
     } else {
@@ -327,7 +340,9 @@ fn list_config_files(request: ConfigRequest) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 fn read_config(request: ConfigRequest) -> Result<ConfigDocument, String> {
+    startup_profile::check_native(request.distro.as_deref())?;
     let path = request.path.clone().ok_or_else(|| "A configuration path is required".to_string())?;
+    startup_profile::check_path(Path::new(&path))?;
     let content = if let Some(distro) = request.distro.as_deref() {
         let script = r#"import sys, pathlib
 print(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'), end='')"#;
@@ -424,7 +439,9 @@ fn redact(text: &str) -> String {
     output
 }
 
-fn build_command(request: &RunRequest) -> (String, Command) {
+fn build_command(request: &RunRequest) -> Result<(String, Command), String> {
+    startup_profile::check_native(request.distro.as_deref())?;
+    if let Some(cwd) = request.cwd.as_deref() { startup_profile::check_path(Path::new(cwd))?; }
     let executable = request.executable.clone().unwrap_or_else(|| {
         if cfg!(windows) && request.distro.is_none() {
             "neurolink.cmd".to_string()
@@ -444,7 +461,7 @@ fn build_command(request: &RunRequest) -> (String, Command) {
         for arg in &request.args {
             wsl.arg(arg);
         }
-        return ("wsl.exe".to_string(), wsl);
+        return Ok(("wsl.exe".to_string(), wsl));
     }
 
     for arg in &request.args {
@@ -453,7 +470,7 @@ fn build_command(request: &RunRequest) -> (String, Command) {
     if let Some(cwd) = &request.cwd {
         command.current_dir(cwd);
     }
-    (command.get_program().to_string_lossy().into_owned(), command)
+    Ok((command.get_program().to_string_lossy().into_owned(), command))
 }
 
 #[tauri::command]
@@ -465,7 +482,7 @@ fn discover_cli(request: RunRequest) -> Result<String, String> {
         args.push("--help".to_string());
     }
     let help_request = RunRequest { args, ..request };
-    let (executable, mut command) = build_command(&help_request);
+    let (executable, mut command) = build_command(&help_request)?;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let output = command.output().map_err(|error| {
         format!("Unable to start NeuroLink executable '{}': {error}", executable)
@@ -486,7 +503,7 @@ fn discover_cli(request: RunRequest) -> Result<String, String> {
 #[tauri::command]
 fn discover_providers(request: RunRequest) -> Result<String, String> {
     let request = RunRequest { args: vec!["setup".into(), "--list".into()], ..request };
-    let (_, mut command) = build_command(&request);
+    let (_, mut command) = build_command(&request)?;
     let output = command.output().map_err(|error| format!("Unable to start provider discovery: {error}"))?;
     if !output.status.success() {
         return Err(format!("Provider discovery failed with exit status {}", output.status));
@@ -497,7 +514,7 @@ fn discover_providers(request: RunRequest) -> Result<String, String> {
 #[tauri::command]
 fn discover_models(request: RunRequest) -> Result<String, String> {
     let request = RunRequest { args: vec!["models".into(), "list".into(), "--format".into(), "json".into()], ..request };
-    let (_, mut command) = build_command(&request);
+    let (_, mut command) = build_command(&request)?;
     let output = command.output().map_err(|error| format!("Unable to start model discovery: {error}"))?;
     if !output.status.success() {
         return Err(format!("Model discovery failed with exit status {}", output.status));
@@ -508,7 +525,7 @@ fn discover_models(request: RunRequest) -> Result<String, String> {
 #[tauri::command]
 fn discover_accounts(request: RunRequest) -> Result<String, String> {
     let request = RunRequest { args: vec!["auth".into(), "list".into(), "--format".into(), "json".into()], ..request };
-    let (_, mut command) = build_command(&request);
+    let (_, mut command) = build_command(&request)?;
     let output = command.output().map_err(|error| format!("Unable to start account discovery: {error}"))?;
     if !output.status.success() {
         return Err(format!("Account discovery failed with exit status {}", output.status));
@@ -532,7 +549,7 @@ fn discover_accounts(request: RunRequest) -> Result<String, String> {
 #[tauri::command]
 async fn run_cli(app: tauri::AppHandle, state: State<'_, ProcessState>, request: RunRequest, session_id: String) -> Result<serde_json::Value, String> {
     uuid::Uuid::parse_str(&session_id).map_err(|_| "Invalid process session ID".to_string())?;
-    let (_, mut command) = build_command(&request);
+    let (_, mut command) = build_command(&request)?;
     let event_name = format!("neurolink-output-{session_id}");
     let mut result = start_cli_with_result(
         &state,
@@ -722,6 +739,16 @@ fn send_cli_input_to<W: Write>(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let profile = startup_profile::prepare().expect("Cannot initialize isolated native test profile");
+    let mut context = tauri::generate_context!();
+    if let Some(profile) = profile {
+        context.config_mut().app.app_directories_override =
+            Some(tauri::utils::config::AppDirectoriesOverride::Root(profile.join("app")));
+        for window in &mut context.config_mut().app.windows {
+            window.data_directory = None;
+            window.title.push_str(" [isolated test]");
+        }
+    }
     tauri::Builder::default()
         .manage(ProcessState {
             children: Arc::new(Mutex::new(HashMap::new())),
@@ -753,7 +780,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while building tauri application");
 }
 
@@ -1229,7 +1256,7 @@ mod tests {
             cwd: Some("/workspace".to_string()),
             distro: Some("Ubuntu".to_string()),
         };
-        let (program, command) = build_command(&request);
+        let (program, command) = build_command(&request).unwrap();
         let args: Vec<String> = command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -1259,7 +1286,7 @@ mod tests {
             cwd: None,
             distro: Some("Ubuntu".to_string()),
         };
-        let (_, command) = build_command(&request);
+        let (_, command) = build_command(&request).unwrap();
         let args: Vec<String> = command.get_args()
             .map(|arg| arg.to_string_lossy().into_owned()).collect();
         assert_eq!(args, vec!["-d", "Ubuntu", "--", "neurolink", "--version"]);
@@ -1666,5 +1693,50 @@ mod tests {
         assert_eq!(std::fs::read_to_string(first).unwrap(), "{\"version\":1}");
         assert_eq!(std::fs::read_to_string(second).unwrap(), "{\"version\":2}");
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(all(windows, debug_assertions))]
+    #[test]
+    #[ignore = "requires a build with an explicit fresh NEUROLINK_GUI_TEST_PROFILE"]
+    fn isolated_profile_enforces_command_boundaries() {
+        assert!(super::startup_profile::active(), "compile-time native profile required");
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "tests::isolated_profile_command_fixture", "--nocapture"])
+            .env_clear()
+            .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("NEUROLINK_PROFILE_COMMAND_FIXTURE", "1");
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[cfg(all(windows, debug_assertions))]
+    #[test]
+    fn isolated_profile_command_fixture() {
+        if std::env::var_os("NEUROLINK_PROFILE_COMMAND_FIXTURE").is_none() { return; }
+        let root = super::startup_profile::prepare().unwrap().unwrap();
+        let status = super::inspect_environment_status(Some("synthetic-wsl".into()));
+        assert!(status.node.is_none() && status.npm.is_none() && status.neurolink.is_none());
+        assert_eq!(status.issues.len(), 4);
+        assert!(super::build_npm_command("install", Some("synthetic-wsl")).is_err());
+        let request = super::RunRequest {
+            executable: None, args: Vec::new(), cwd: None, distro: Some("synthetic-wsl".into()),
+        };
+        assert!(super::build_command(&request).is_err());
+        let foreign = root.parent().unwrap().join(format!("native-foreign-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&foreign).unwrap();
+        std::fs::write(foreign.join("sentinel"), "synthetic original").unwrap();
+        assert!(super::create_openai_env(super::OpenAIRequest {
+            directory: foreign.to_string_lossy().into_owned(), api_key: String::from(TEST_KEY),
+            model: String::new(), distro: None,
+        }).is_err());
+        assert_eq!(std::fs::read_dir(&foreign).unwrap().count(), 1);
+        std::fs::remove_file(foreign.join("sentinel")).unwrap();
+        std::fs::remove_dir(foreign).unwrap();
+        super::create_openai_env(super::OpenAIRequest {
+            directory: root.join("project").to_string_lossy().into_owned(), api_key: String::from(TEST_KEY),
+            model: "synthetic-model".into(), distro: None,
+        }).unwrap();
+        assert!(root.join("project").join(".env").is_file());
     }
 }

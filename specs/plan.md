@@ -58,3 +58,13 @@ and publishes without replacement. Synthetic tests also cover access denial,
 concurrent creation and junction collisions. A separate synthetic conversion
 probe observed NT refusing a relative create after the opened directory was
 converted to a junction.
+
+## Native test isolation
+
+Use a compile-time test root only for Windows debug builds. Establish an owned
+marker and verified bootstrap files before changing process state. Retain only
+essential Windows environment variables and PATH, then redirect all profile,
+npm and temporary inputs and block Node outbound connections. Set Tauri's
+supported application-directory override before opening its window. Keep normal
+builds unchanged, reject WSL and out-of-root configuration requests in test
+mode, and leave native launch/form submission blocked without specific approval.

@@ -45,6 +45,31 @@ These claims are superseded and require new evidence.
 
 ## Shared verification
 
+- [x] Integrated `e19780d` at 0.2.10: `npm exec --yes
+      --package=pnpm@10.34.9 -- pnpm checks` passed versions, 65 frontend,
+      32 Node, lint, three SBOM regressions, build, 34 Rust tests (two
+      ignored), standalone Cargo/SBOM and MSI/NSIS packaging. The optional
+      OpenAI read-back passed separately. Protected config/index/HEAD stayed
+      unchanged. These packages are not a native UI smoke test.
+- [x] Debug-only native test fixture: five `startup_profile::tests` passed
+      in the normal build. With a fresh compile-time test root, `cargo test
+      --offline --manifest-path src-tauri/Cargo.toml --locked
+      isolated_profile_enforces_command_boundaries -- --ignored --exact
+      tests::isolated_profile_enforces_command_boundaries` passed: WSL and
+      foreign creation refused, sentinel preserved, synthetic `.env` created
+      only inside the root. The tested fixture was removed afterward.
+      A Node preload path-escaping regression and a wrong Windows constant
+      namespace were corrected before these passing runs.
+- [ ] Native app launch and test-form submission approved and verified.
+      Specific approvals were unavailable; no native launch or submission
+      was performed for this lot.
+- [x] Normal 0.2.11 checkout, with the compile-time profile variable unset:
+      `npm exec --yes --package=pnpm@10.34.9 -- pnpm checks` passed 65
+      frontend, 32 Node, lint, three SBOM cases, build, 40 Rust tests
+      (three ignored), standalone Cargo/SBOM and MSI/NSIS packaging.
+      Protected config/index/HEAD stayed unchanged. Its candidate check
+      inspected committed 0.2.10; the new staged version is checked separately
+      by the normal commit hook.
 - [x] Integrated OpenAI form, import and existing shell protections:
       targeted Vitest run passed 24 tests. Five Windows create tests passed;
       `openai_create_is_read_by_fresh_neurolink_processes` passed explicitly
@@ -103,7 +128,7 @@ protection against direct Linux `write_config` IPC.
 - [x] Source `3efd324` at `0.1.5`: 29 targeted Git tests and the normal hook
       passed (43 frontend, 29 Node, lint and Cargo check); coordinated main
       index, recovery index and shared configuration remained unchanged.
-- [ ] Full checks on the integrated candidate. Earlier source checks passed
+- [x] Full checks on the integrated candidate. Earlier source checks passed
       their commands but the fingerprint phase overlapped the manager's commit.
 - [ ] Linux CI and authorized server rulesets verified.
 

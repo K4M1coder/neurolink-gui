@@ -119,7 +119,23 @@ they must never cause shared worktrees or staged work to be reset.
   read the generated settings on subsequent invocations, and failures,
   collisions, permissions, import and UI masking must be covered.
 
-### Shared acceptance criteria
+### Isolated native verification
+
+A Windows debug-only build may select `NEUROLINK_GUI_TEST_PROFILE` at compile
+time. Before opening a window it must isolate HOME, application storage,
+temporary files, npm configuration/cache and the working directory. Inherited
+provider credentials must be removed and Node outbound networking blocked.
+An existing unmarked directory or changed bootstrap file must fail closed.
+Explicit configuration paths must stay inside the test root; WSL is unavailable
+in this mode. This is a test fixture, not an OS sandbox or a production profile
+feature. Launching the native app and submitting its test form require separate
+user approvals; absent approval is not passing native verification.
+
+Required regressions: unmarked-directory preservation, owned-root reuse,
+bootstrap collision refusal, out-of-root path refusal, and a child-process
+check of environment, working directory and the Node network guard.
+
+### Shared resource acceptance criteria
 
 1. Selecting a runtime, distribution and working directory identifies the
    target of every discovery, mutation, configuration file and status.

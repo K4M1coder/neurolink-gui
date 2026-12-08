@@ -80,6 +80,29 @@ Node.js. See [Build SBOMs](docs/sbom.md) for output locations and limitations.
 The Rust process runner is under `src-tauri/src/lib.rs`. The GUI passes
 arguments as a process array and never evaluates command text in a shell.
 
+### Isolated native verification
+
+Windows debug builds can compile with `NEUROLINK_GUI_TEST_PROFILE` set to a
+fresh absolute directory on a local fixed drive. Its parent must exist and
+have no reparse points. Startup creates a marked test root, redirects HOME,
+Tauri storage, npm configuration/cache, temporary files and cwd, removes
+inherited credentials, and preloads a Node network guard. Existing unmarked
+directories and changed bootstrap files are refused without replacement.
+WSL and configuration paths outside the test root are refused. The window
+title includes `[isolated test]`.
+
+This is a trusted-code test fixture, not an OS sandbox: it blocks Node socket,
+UDP send and fetch operations, but does not confine arbitrary native code.
+It is not a production configuration feature. Native launch and form submission
+still need specific approval; isolated Rust tests do not prove packaged IPC.
+Leave the variable unset for normal builds and packages. A release build with
+the variable set refuses startup rather than silently using the real profile.
+
+The optional `tests::isolated_profile_enforces_command_boundaries` Rust test
+requires compilation with a fresh test root. It verifies refusal of WSL and
+out-of-root creation, then creates a synthetic `.env` inside the root without
+launching the GUI. Clean up only that explicitly chosen fixture directory.
+
 ## Repository governance
 
 This repository is governed by

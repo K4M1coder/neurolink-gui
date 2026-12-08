@@ -50,6 +50,8 @@ Complete each item only with observable verification evidence.
 - [ ] Generate and verify SBOM artifacts for every supported application
       build, including packaged builds and CI.
 - [ ] Verify the integrated GUI against isolated NeuroLink and fake CLI data.
+- [x] Add a debug-only native test profile with isolated process/storage inputs;
+      verify fixtures before requesting permission for real UI actions.
 - [ ] Review correctness, security and UX; resolve blocking findings.
 - [ ] Run tests, lint, builds, package and smoke tests; update documentation,
       changelog and handoff; create domain-focused commits.
@@ -63,7 +65,7 @@ Complete each item only with observable verification evidence.
       baseline; source commit `3efd324` used the normal hook at version `0.1.5`.
 - [x] Preserve recovery and shared metadata; the manager's concurrent
       `e39c886` commit explains the earlier main-index change.
-- [ ] Reconcile integration versions and verify the final committed candidate.
+- [x] Reconcile integration versions and verify the final committed candidate.
 - [ ] Verify Linux CI and authorized server protections.
 
 The unreleased metadata gate remains separate and must not be bypassed.

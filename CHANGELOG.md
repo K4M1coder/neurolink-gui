@@ -10,6 +10,9 @@ constitution.
 
 ### Added
 
+- Windows debug-only native verification profile with isolated process and
+  application-storage inputs, credential removal and a Node network guard;
+  normal builds remain unchanged. This fixture is not an OS sandbox.
 - Signed, isolated merge-candidate preflight and merge-queue CI checks.
 - Create a new OpenAI `.env` from a masked form or a strict OpenAI-only
   import in an explicitly selected native Windows NTFS directory.
