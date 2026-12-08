@@ -6,6 +6,32 @@
       preserves fixture contents, while retaining existing dotenv discovery.
 - [ ] Validate the exact staged tree independently of other uncommitted lots.
 
+## Two-parent merge version exception
+
+- [x] Record measurable rule and fail-closed boundaries in the constitution,
+      AGENTS, product/merge specs, tasks, checklist, changelog and operator
+      documentation before changing the candidate validator.
+- [x] Red tests demonstrated a source with several valid ordinary version
+      commits at `0.3.3` is accepted over target `0.1.0`, while candidate
+      versions remain exactly source and numeric comparison is component-wise
+      (`0.10.12 > 0.9.10`); the exact signed candidate still binds parents/tree.
+- [x] Equal/same and lower-source merges, mixed versions in target/source/
+      candidate, malformed version data, unauthorized `x` changes, zero-parent
+      candidates and octopus candidates fail closed; an ordinary one-parent
+      commit still requires exact `z + 1`. Focused command
+      `node --test scripts/git-hooks/version.check.mjs
+      scripts/git-hooks/merge-check.node-test.mjs`: 32 pass, zero failures.
+- [x] Focused governance tests pass, then normal test/lint/frontend build,
+      locked Cargo tests, package checks and Syft 1.34.1 SBOM checks pass with
+      `NEUROLINK_GUI_TEST_PROFILE` unset. `npm exec --yes pnpm@10 -- checks`
+      passed: 131 frontend tests, 41 governance/Node tests, lint, build,
+      three SBOM generator tests, 73 Rust tests (six explicitly ignored), one
+      standalone Cargo/SBOM regression, and Windows MSI/NSIS debug packaging.
+- [ ] Commit is an ordinary signed `0.3.15` Conventional Commit with the
+      required Copilot trailer; exact SHA, synchronized version, clean status
+      and validation limitations are recorded in the handoff. No push,
+      release, branch creation, hook bypass or signer change.
+
 ## Declared MCP configuration source
 
 - [x] Public 13.20.6 JSON project-file/trust and external-loader source read

@@ -21,6 +21,44 @@ export function validateVersions(previous, versions, allowMajor = false) {
   return null
 }
 
+function validateVersionSet(versions) {
+  const values = Object.values(versions)
+  if (values.length !== 4 || values.some((value) => !parseVersion(value))) {
+    return 'Versions must be numeric x.y.z values.'
+  }
+  if (values.some((value) => value !== values[0])) {
+    return 'Application versions must match in all four files.'
+  }
+  return null
+}
+
+function compareVersions(left, right) {
+  const a = parseVersion(left)
+  const b = parseVersion(right)
+  for (let index = 0; index < 3; index += 1) {
+    if (a[index] !== b[index]) return a[index] < b[index] ? -1 : 1
+  }
+  return 0
+}
+
+export function validateMergeVersions(target, source, candidate) {
+  for (const versions of [target, source, candidate]) {
+    const error = validateVersionSet(versions)
+    if (error) return error
+  }
+
+  if (candidate.package !== source.package) {
+    return "Two-parent candidate versions must equal the second/source parent's application version."
+  }
+  if (compareVersions(candidate.package, target.package) <= 0) {
+    return 'Two-parent merge candidate version must be strictly greater than its first/target parent.'
+  }
+  if (parseVersion(candidate.package)[0] !== parseVersion(target.package)[0]) {
+    return 'A major component change requires explicit owner authorization.'
+  }
+  return null
+}
+
 export function readVersions(git, ref) {
   const show = (path) => git(['show', `${ref}${path}`])
   const cargo = show('src-tauri/Cargo.toml').match(/^\[package\]\s*\n(?:(?!\[)[^\n]*\n)*?version\s*=\s*"([^"]+)"/m)?.[1]

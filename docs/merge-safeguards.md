@@ -83,13 +83,26 @@ single-parent commit.
 
 ## Commit versions and concurrent branches
 
-The candidate gate reuses `readVersions`/`validateVersions` from the user's
-version policy, without modifying that policy or the pre-commit hook.
-It reads the four committed versions from `HEAD` and compares them to
-`HEAD^1` (the target for a two-parent merge). CI fetches complete history so the
-first parent is available. Unit tests alone are not this commit-level check.
-Every new integration commit requires exactly `z + 1` from its first parent;
-`y` may also increase by one without resetting `z`.
+The candidate gate checks the actual parent count. A one-parent candidate
+reuses `readVersions`/`validateVersions` and the ordinary exact `z + 1` rule
+(including the existing `y` progression). A genuine two-parent candidate
+requires all four candidate versions to match all four versions in `HEAD^2`
+(the source parent), and requires that numeric version to be strictly greater
+than the four matching versions in `HEAD^1` (the target parent). Comparison is
+numeric by component: `0.10.1` is greater than `0.9.9`. This narrowly permits
+a source that accumulated ordinary versioned commits, for example target
+`0.1.0` and source/candidate `0.3.3`; the merge does not increment the source
+patch again.
+
+Same/equal-version and older-source merges, any internally mixed set of four
+versions, malformed/unreadable parent data, root candidates and candidates
+with more than two parents fail closed. A merge cannot authorize an `x`
+change: the candidate gate retains the existing no-inferred-authorization
+policy; an environment variable, source branch or merge strategy is not owner
+approval. Ordinary pre-commit major-authorization behavior is unchanged.
+Signatures, candidate parent/tree identity and branch/history safeguards are
+unchanged. CI fetches complete history so both parents are available. Unit
+tests alone are not this commit-level check.
 
 Two concurrent branches both at `0.1.5` do not authorize a new merge commit at
 `0.1.5` when the target is already `0.1.5`: the proposed result needs `0.1.6`

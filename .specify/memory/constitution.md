@@ -201,10 +201,22 @@ must be reconciled for each newly created integration commit. Never rewrite
 existing history to apply this policy retroactively.
 
 The local pre-commit hook checks the staged versions against the first parent.
-It cannot determine whether a change is a major implementation, nor enforce
-merges or commits made without that hook; integration and server-side checks
-must enforce the same policy. Set `NEUROLINK_OWNER_APPROVED_MAJOR=1` only
-when the owner has explicitly authorized the specific `x` change.
+For an ordinary one-parent commit, it cannot determine whether a change is a
+major implementation, nor enforce commits made without that hook; integration
+and server-side checks must enforce the same policy. A genuine two-parent
+merge candidate has one narrow exception: all four application versions must
+match the second (source) parent's four matching versions, and that numeric
+`x.y.z` version must be strictly greater than the first (target) parent's
+version. Compare numeric components, not strings. Equal or lower source
+versions, mixed application versions, root/octopus candidates, and malformed
+or unresolvable parent/version data fail closed. This exception does not
+authorize an `x` change: existing explicit owner authorization and major
+increment rules remain in force, and candidate/server validation must not
+infer authorization from the source branch or an environment variable.
+Never weaken branch/history safeguards, signatures, or exact candidate-tree
+validation to reconcile versions. Set `NEUROLINK_OWNER_APPROVED_MAJOR=1` only
+when the owner has explicitly authorized the specific ordinary-commit `x`
+change.
 
 ## 8. Keep a Changelog
 

@@ -159,11 +159,28 @@ Complete each item only with observable verification evidence.
       repository's configuration or index, then record the agent safety rule.
 - [x] Compare protected config and index after a failing synthetic subprocess;
       test deliberate synthetic differences and preserve their diagnostic files.
-- [ ] Enforce synchronized numeric application versions in staged commits:
-      increment z by one every commit, permit a y increment for a major
-      implementation, and require explicit owner authorization for x changes.
-      Test mismatches, unchanged versions, invalid increments and index vs
-      working-tree behavior; record merge and remote-hook limitations.
+- [x] Specify the narrow two-parent merge version exception across the
+      constitution, agent rules, product/merge specs and operator docs. Keep
+      ordinary one-parent `z + 1`, `y` progression, explicit `x` authorization,
+      signatures and exact-tree safeguards unchanged.
+- [x] Add targeted red governance tests before production edits: a source
+      accumulated through valid ordinary versions to `0.3.3` merges above
+      target `0.1.0`; numeric multi-digit ordering; equal/lower versions;
+      mixed/malformed target, source and candidate versions; x-change refusal;
+      and zero/one/two/three-parent handling. The focused suite was red before
+      implementation (22 passed, six new expected failures).
+- [x] Implement merge-only source-version validation while preserving ordinary
+      staged/first-parent validation. Verify unknown refs, candidate-tree
+      identity, synthetic Git isolation and signed candidate validation remain
+      fail-closed; focused version/governance tests now pass 32/32.
+- [x] Run full `npm exec --yes pnpm@10 -- checks` with `SYFT_BINARY` set to the
+      supplied Syft 1.34.1 executable and `NEUROLINK_GUI_TEST_PROFILE` unset.
+      131 frontend/41 Node, lint, build, 73 Rust (six ignored), SBOM tests and
+      Windows debug bundles pass.
+- [ ] Version and commit this policy change as ordinary patch `0.3.15`;
+      synchronize all four app version locations, run required checks/SBOM,
+      verify exact staged diff and signed Conventional Commit, then update
+      machine-readable handoff with results and next action.
 - [x] Desktop-shell bounded removal: specify and test non-destructive removal
       of local inventory UI, then retain only discovered resources and
       explicitly report unavailable key and connection inventories.

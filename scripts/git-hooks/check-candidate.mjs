@@ -1,18 +1,30 @@
 import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readVersions, validateVersions } from './version.mjs'
+import { readVersions, validateMergeVersions, validateVersions } from './version.mjs'
 import { checkGitEnv } from './git-env.mjs'
 
 export function checkCandidateVersion(root) {
   const git = (args) => execFileSync('git', args, {
     cwd: root, env: checkGitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
-  const previous = readVersions(git, 'HEAD^1:').package
+  const commit = git(['rev-list', '--parents', '-n', '1', 'HEAD']).split(/\s+/)
+  const parentCount = commit.length - 1
+  if (parentCount !== 1 && parentCount !== 2) {
+    throw new Error(`Candidate must have exactly one or two parents; found ${parentCount}.`)
+  }
+
   const versions = readVersions(git, 'HEAD:')
-  const error = validateVersions(previous, versions)
+  const target = readVersions(git, 'HEAD^1:')
+  const error = parentCount === 1
+    ? validateVersions(target.package, versions)
+    : validateMergeVersions(
+      target,
+      readVersions(git, 'HEAD^2:'),
+      versions,
+    )
   if (error) {
-    throw new Error(`Candidate version policy (${previous} -> ${versions.package}): ${error} Reconcile the proposed tree against its first parent; do not rewrite history.`)
+    throw new Error(`Candidate version policy (${target.package} -> ${versions.package}): ${error} Reconcile the proposed tree against its first parent; do not rewrite history.`)
   }
   return versions.package
 }

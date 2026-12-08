@@ -144,7 +144,12 @@ test('conflicts fail before checks without changing the caller', () => {
 test('absent dev/master and option-like refs fail without creating branches', () => {
   const root = fixture()
   const before = snapshot(root)
-  for (const [target, source] of [['master', 'dev'], ['main', '--help']]) {
+  for (const [target, source] of [
+    ['master', 'dev'],
+    ['main', '--help'],
+    ['refs/heads/missing-target', 'source'],
+    ['main^{tree}', 'source'],
+  ]) {
     assert.throws(() => checkMerge({ root, target, source }), /rev-parse/)
   }
   assert.deepEqual(snapshot(root), before)
@@ -247,7 +252,7 @@ test('CLI requires explicit target and source and exits nonzero', () => {
   assert.match(result.stderr, /Usage/)
 })
 
-test('candidate version checks use the target first parent, not the source parent or working files', () => {
+test('candidate version checks read the committed tree rather than working files', () => {
   const root = fixture()
   writeVersions(root, '0.1.1')
   commit(root, 'source version')
@@ -279,7 +284,7 @@ test('concurrent equal branch versions reject a new merge commit until reconcile
   assert.throws(() => checkMerge({
     root, target: 'main', source: 'source',
     validate(cwd) { checkCandidateVersion(cwd); return [] },
-  }), /patch component/)
+  }), /strictly greater/)
   assert.deepEqual(snapshot(root), before)
 
   git(root, 'switch', '-c', 'reconciled', 'main')
@@ -290,6 +295,143 @@ test('concurrent equal branch versions reject a new merge commit until reconcile
     root, target: 'main', source: 'reconciled',
     validate(cwd) { assert.equal(checkCandidateVersion(cwd), '0.1.2'); return ['reconciled version'] },
   })
+})
+
+test('a source accumulated through ordinary commits may retain its newer version on a two-parent candidate', () => {
+  const root = fixture()
+  git(root, 'switch', 'source')
+  for (const version of ['0.1.1', '0.2.2', '0.3.3']) {
+    writeVersions(root, version)
+    commit(root, `version ${version}`)
+  }
+  const before = snapshot(root)
+  const report = checkMerge({
+    root, target: 'main', source: 'source',
+    validate(cwd) {
+      assert.equal(checkCandidateVersion(cwd), '0.3.3')
+      return ['source-version exception']
+    },
+  })
+  assert.deepEqual(snapshot(root), before)
+  assert.equal(git(root, 'rev-parse', `${report.candidate}^1`), report.target)
+  assert.equal(git(root, 'rev-parse', `${report.candidate}^2`), report.source)
+})
+
+test('merge version comparison is numeric by component rather than lexical', () => {
+  const root = fixture()
+  git(root, 'switch', 'main')
+  writeVersions(root, '0.9.10')
+  commit(root, 'set target version for numeric ordering')
+  git(root, 'switch', '-c', 'numeric-source')
+  writeVersions(root, '0.9.11')
+  commit(root, 'first ordinary source patch')
+  writeVersions(root, '0.10.12')
+  commit(root, 'increment minor and patch')
+  checkMerge({
+    root, target: 'main', source: 'numeric-source',
+    validate(cwd) { assert.equal(checkCandidateVersion(cwd), '0.10.12'); return [] },
+  })
+})
+
+test('same-version and older-source merge candidates fail closed', () => {
+  for (const version of ['0.1.0', '0.0.9']) {
+    const root = fixture()
+    git(root, 'switch', 'source')
+    writeVersions(root, version)
+    writeFileSync(join(root, 'source-version.txt'), `source ${version}\n`)
+    commit(root, `source version ${version}`)
+    assert.throws(() => checkMerge({
+      root, target: 'main', source: 'source',
+      validate(cwd) { checkCandidateVersion(cwd); return [] },
+    }), /strictly greater/)
+  }
+})
+
+test('merge candidates reject major changes without explicit owner authorization', () => {
+  const root = fixture()
+  git(root, 'switch', 'source')
+  writeVersions(root, '1.3.4')
+  commit(root, 'unauthorized major source version')
+  assert.throws(() => checkMerge({
+    root, target: 'main', source: 'source',
+    validate(cwd) { checkCandidateVersion(cwd); return [] },
+  }), /major component change requires explicit owner authorization/)
+})
+
+test('mixed target, source and candidate application versions fail closed', () => {
+  const target = fixture()
+  git(target, 'switch', 'main')
+  writeFileSync(join(target, 'src-tauri', 'Cargo.lock'), '[[package]]\nname = "app"\nversion = "0.1.1"\n')
+  commit(target, 'introduce target version mismatch')
+  assert.throws(() => checkMerge({
+    root: target, target: 'main', source: 'source',
+    validate(cwd) { checkCandidateVersion(cwd); return [] },
+  }), /Application versions must match/)
+
+  const source = fixture()
+  git(source, 'switch', 'source')
+  writeVersions(source, '0.3.3')
+  writeFileSync(join(source, 'src-tauri', 'Cargo.lock'), '[[package]]\nname = "app"\nversion = "0.3.2"\n')
+  commit(source, 'introduce source version mismatch')
+  assert.throws(() => checkMerge({
+    root: source, target: 'main', source: 'source',
+    validate(cwd) { checkCandidateVersion(cwd); return [] },
+  }), /Application versions must match/)
+
+  const candidate = fixture()
+  git(candidate, 'switch', 'main')
+  writeFileSync(join(candidate, 'src-tauri', 'Cargo.lock'), '[[package]]\nname = "app"\nversion = "0.1.1"\n')
+  git(candidate, 'add', '.')
+  const tree = git(candidate, 'write-tree')
+  const targetSha = git(candidate, 'rev-parse', 'main')
+  const sourceSha = git(candidate, 'rev-parse', 'source')
+  const malformed = git(candidate, 'commit-tree', tree, '-p', targetSha, '-p', sourceSha, '-m', 'mismatched candidate tree')
+  git(candidate, 'switch', '--detach', malformed)
+  assert.throws(() => checkCandidateVersion(candidate), /Application versions must match/)
+
+  const sourceMismatch = fixture()
+  git(sourceMismatch, 'switch', 'main')
+  writeVersions(sourceMismatch, '0.1.1')
+  git(sourceMismatch, 'add', '.')
+  const sourceTree = git(sourceMismatch, 'write-tree')
+  const targetParent = git(sourceMismatch, 'rev-parse', 'main')
+  const sourceParent = git(sourceMismatch, 'rev-parse', 'source')
+  const divergent = git(sourceMismatch, 'commit-tree', sourceTree, '-p', targetParent, '-p', sourceParent, '-m', 'candidate differs from source version')
+  git(sourceMismatch, 'switch', '--detach', divergent)
+  assert.throws(() => checkCandidateVersion(sourceMismatch), /must equal the second\/source parent/)
+})
+
+test('malformed committed version data fails closed on a merge candidate', () => {
+  const root = fixture()
+  git(root, 'switch', 'source')
+  writeFileSync(join(root, 'package.json'), '{"version":')
+  commit(root, 'malformed source manifest')
+  assert.throws(() => checkMerge({
+    root, target: 'main', source: 'source',
+    validate(cwd) { checkCandidateVersion(cwd); return [] },
+  }), /JSON|Unexpected end|position/i)
+})
+
+test('candidate checker distinguishes ordinary, root, merge and octopus parent counts', () => {
+  const ordinary = fixture()
+  git(ordinary, 'switch', 'main')
+  writeVersions(ordinary, '0.1.1')
+  commit(ordinary, 'ordinary patch increment')
+  assert.equal(checkCandidateVersion(ordinary), '0.1.1')
+
+  const root = fixture()
+  const rootCommit = git(root, 'rev-list', '--max-parents=0', 'HEAD')
+  git(root, 'switch', '--detach', rootCommit)
+  assert.throws(() => checkCandidateVersion(root), /one or two parents/)
+
+  const octopus = fixture()
+  const first = git(octopus, 'rev-list', '--max-parents=0', 'HEAD')
+  const second = git(octopus, 'rev-parse', 'main')
+  const third = git(octopus, 'rev-parse', 'source')
+  const tree = git(octopus, 'rev-parse', 'main^{tree}')
+  const commitSha = git(octopus, 'commit-tree', tree, '-p', first, '-p', second, '-p', third, '-m', 'octopus candidate')
+  git(octopus, 'switch', '--detach', commitSha)
+  assert.throws(() => checkCandidateVersion(octopus), /one or two parents/)
 })
 
 test('caller global signing configuration remains available while candidate checks stay isolated', () => {

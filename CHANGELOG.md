@@ -77,6 +77,11 @@ constitution.
 
 ### Changed
 
+- Permit a genuine two-parent merge candidate to retain its internally
+  consistent source-parent application version when it is numerically newer
+  than the target-parent version; ordinary commit increments, major
+  authorization, signed-candidate validation and branch safeguards remain
+  unchanged.
 - Keep the optional advanced command selector in Execute, not in the primary
   installation and resource-management workflows.
 - Define command-free configuration, owned-instance lifecycle, verified harness

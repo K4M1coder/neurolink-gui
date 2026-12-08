@@ -12,6 +12,27 @@ metadata, including fields unknown to the adapter. Existing adapter defaults
 remain in effect while Git branch, changed-file status, timestamp and an
 explicit handoff summary are refreshed. Both actions retain nested metadata.
 
+### Application commit versions
+
+All four application-version locations (package manifest, Tauri configuration,
+Cargo package manifest, and the `app` entry in Cargo.lock) must be numeric and
+match. An ordinary commit increments patch `z` by exactly one; major
+implementation commits also increment `y` by one, and `x` changes require
+explicit owner authorization. A real two-parent merge candidate instead
+retains the source/second parent's exact matching four-file version only when
+that numeric version is strictly greater than the target/first parent's
+matching version. This supports independently versioned source history such
+as target `0.1.0` and source `0.3.3`; it does not permit equal/older source
+versions or mixed versions, authorize a major change, relax branch/history
+rules, or bypass signature and exact-tree validation.
+
+Acceptance is observable in the governance suite: a signed candidate with
+multiple ordinary versioned source commits from `0.1.0` to `0.3.3` passes
+against target `0.1.0`; equal and lower versions, mixed or malformed versions,
+candidate/source mismatches, unauthorized `x` changes, zero-parent and
+octopus candidates fail; numeric `0.10.12 > 0.9.10` is recognized; and
+ordinary one-parent increment and major authorization tests remain unchanged.
+
 NeuroLink GUI is a Windows and Linux desktop client for a selected local
 NeuroLink installation, including selected WSL distributions. The installed
 CLI and its documented configuration files are authoritative. Browser-local

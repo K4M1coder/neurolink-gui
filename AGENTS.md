@@ -128,6 +128,12 @@ feature, bugfix, refactor, and docs branches.
 - Every new commit increments application version `z` by one. A major
   implementation also increments `y`; `x` changes only on the owner's
   explicit decision. Keep package, Tauri and Cargo versions synchronized.
+  Exception: a validated genuine two-parent merge candidate must use the
+  second/source parent's matching four-file version and that numeric version
+  must be strictly greater than the first/target parent's version. Equal,
+  lower, mixed, malformed, root, or octopus cases fail closed. This does not
+  authorize an `x` change; preserve explicit owner authorization, exact signed
+  candidate/tree validation, and all branch/history safeguards.
   Follow the project policy in the constitution, not SemVer reset rules.
 - Only for an `x` increment explicitly authorized by the owner, set
   `NEUROLINK_OWNER_APPROVED_MAJOR=1` for the commit hook. Do not treat this

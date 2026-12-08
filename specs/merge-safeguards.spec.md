@@ -25,10 +25,19 @@ The existing isolated work branch is the only branch that may receive commits.
 7. Local hooks are advisory, not universal merge/push/fast-forward protection.
    Documentation specifies required server protection, merge-queue CI and
    signature policy. No check bypass or unsigned signing fallback is provided.
-8. Reuse the version policy against the candidate's first parent.
-   Concurrent branches with the same version cannot silently create an
-   unversioned merge commit. All four versions must agree; failed reconciliation
-   blocks CI and local preflight. Existing commits are not rewritten.
+8. Apply commit version validation according to the actual candidate parent
+   count. A one-parent candidate retains the ordinary exact `z + 1` rule,
+   existing `y` progression and explicit `x` authorization. A genuine
+   two-parent candidate must have four internally matching application
+   versions equal to its second/source parent's four matching versions, and
+   the source/candidate numeric `x.y.z` must be strictly greater than the
+   first/target parent's internally matching version. Numeric comparison is
+   component-wise, not lexical. Equal/same-version and lower-source merges,
+   mixed versions, malformed/unresolvable version data, root candidates and
+   octopus candidates fail closed. The exception permits separately versioned
+   source history such as target `0.1.0` and source/candidate `0.3.3`; it does
+   not authorize an `x` change or infer owner approval. Failed reconciliation
+   blocks checks. Existing commits are not rewritten.
 9. All synthetic and candidate Git subprocesses remove every inherited
    `GIT_*` variable, case-insensitively. Under a real hook invocation and
    deliberately contaminated environment, a separate sentinel repository's
@@ -63,3 +72,17 @@ alternate merge strategies, conflict resolution, GUI changes or edits to
 `src-tauri/src/lib.rs`. Tree identity is reproducible for fixed Git/version,
 attributes and configuration; timestamps/signatures make commit SHA vary.
 This tool executes project code, not an adversarial-code sandbox.
+
+## Version-rule regression contract
+
+Before changing the candidate checker, add failing Node tests for a signed
+two-parent candidate whose source has several ordinary, versioned commits and
+whose source version is above the target but not `target.z + 1`; numeric
+ordering across multiple digits; equal and lower source versions; source,
+target and candidate four-file mismatches; unauthorized major-component
+changes; and zero-, one-, two- and three-parent candidate handling. Preserve
+the ordinary one-parent policy and existing exact signed-candidate validation.
+Run the focused governance tests and observe the new merge cases fail before
+implementing the merge-specific validator. Then require those tests, the
+existing governance suite, and the full project checks to pass on the final
+tree.
