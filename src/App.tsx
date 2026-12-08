@@ -8,10 +8,22 @@ import {
 } from './lib/cli'
 import { parseProviderList, type DiscoveredProvider } from './lib/providers'
 import { parseModelRegistry, type DiscoveredModel } from './lib/models'
-import { ACCOUNT_CHANGES_UNAVAILABLE, parseAccounts, type DiscoveredAccount } from './lib/accounts'
-import { cancelWhenReady, createProcessGate, processOutcome, runCli, sendProcessInput } from './lib/process'
+import { parseModelStatistics, type ModelStatistics } from './lib/model-statistics'
+import ModelStatisticsView from './ModelStatisticsView'
+import ModelResolutionView from './ModelResolutionView'
+import ModelComparisonView from './ModelComparisonView'
+import ModelRankingView from './ModelRankingView'
+import GenerationView from './GenerationView'
+import { buildGenerationArgs, createGenerationOutput, GenerationOutputError, parseGenerationResult, type GenerationDraft, type GenerationOutcome, type GenerationResult } from './lib/generation'
+import AccountStoreView from './AccountStoreView'
+import { cancelWhenReady, createCliRequest, createProcessGate, processOutcome, runCli, sendProcessInput, type ProcessResult } from './lib/process'
 import { clearActivityLogs, processLogMessage, safeLogExport } from './lib/logs'
 import { parseOpenAIEnv, validateOpenAIConfig } from './lib/openai-config'
+import { configFileFormat } from './lib/config-inspection'
+import ConfigurationInspector from './ConfigurationInspector'
+import InstallationDiscoveryView from './InstallationDiscoveryView'
+import ProviderCatalogView from './ProviderCatalogView'
+import { installationTarget, parseExecutionInstallation, type ExecutionContext, type InspectedInstallation } from './lib/installation'
 import {
   loadLogs,
   makeId,
@@ -26,6 +38,7 @@ type View =
   | 'accounts'
   | 'providers'
   | 'models'
+  | 'generate'
   | 'logs'
   | 'execute'
 
@@ -36,6 +49,12 @@ interface EnvironmentStatus {
   neurolink: string | null
   wsl_distributions: string[]
   issues?: Partial<Record<'node' | 'npm' | 'neurolink' | 'wsl', string>>
+}
+
+interface InvocationOptions {
+  view: 'execute' | 'generate'
+  onOutput?: (stream: 'stdout' | 'stderr', text: string) => void
+  onSuccess?: () => void
 }
 
 interface ConfigDocument {
@@ -49,6 +68,7 @@ const navItems: Array<[View, string]> = [
   ['accounts', 'Users & accounts'],
   ['providers', 'Providers'],
   ['models', 'Models'],
+  ['generate', 'Generate'],
   ['logs', 'Logs'],
   ['execute', 'Execute'],
 ]
@@ -57,9 +77,20 @@ function App() {
   const [activeView, setActiveView] = useState<View>('install')
   const [logs, setLogs] = useState<ActivityLog[]>(loadLogs)
   const [environment, setEnvironment] = useState<EnvironmentStatus | null>(null)
+  const [installationCandidate, setInstallationCandidate] = useState<InspectedInstallation | null>(null)
+  const [execution, setExecution] = useState<ExecutionContext>({ mode: 'detected' })
+  const [activating, setActivating] = useState(false)
+  const [activationStatus, setActivationStatus] = useState('')
+  const activationRequest = useRef(0)
+  const helpRequest = useRef(0)
   const [environmentStatus, setEnvironmentStatus] = useState('Checking local environment')
   const environmentRequest = useRef(0)
   const [distro, setDistro] = useState('')
+  const candidateRuntime = distro ? 'wsl' : environment?.runtime === 'windows' ? 'windows_native'
+    : environment?.runtime === 'linux' ? 'linux_native' : null
+  const providerCandidate = installationCandidate?.runtime.kind === candidateRuntime &&
+    (installationCandidate.runtime.kind !== 'wsl' || installationCandidate.runtime.distribution === distro)
+    ? installationCandidate : null
   const [cwd, setCwd] = useState('')
   const [command, setCommand] = useState('generate')
   const [argumentText, setArgumentText] = useState('"Hello from NeuroLink GUI"')
@@ -69,6 +100,7 @@ function App() {
   const [status, setStatus] = useState('Ready')
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [processRunning, setProcessRunning] = useState(false)
+  const [processSurface, setProcessSurface] = useState<View | null>(null)
   const [cancelPending, setCancelPending] = useState(false)
   const [stdinText, setStdinText] = useState('')
   const unlistenRef = useRef<Array<() => void>>([])
@@ -80,7 +112,10 @@ function App() {
   const [configPath, setConfigPath] = useState('')
   const [configContent, setConfigContent] = useState('')
   const [loadedConfig, setLoadedConfig] = useState<{ path: string; distro: string; content: string } | null>(null)
+  const [inspectionSource, setInspectionSource] = useState<{ path: string; content: string; origin: 'file' | 'imported' } | null>(null)
   const [configStatus, setConfigStatus] = useState('No configuration loaded')
+  const [configRawVisible, setConfigRawVisible] = useState(false)
+  const [configRevision, setConfigRevision] = useState(0)
   const configSelection = useRef(0)
   const [openaiDirectory, setOpenaiDirectory] = useState('')
   const [openaiKey, setOpenaiKey] = useState('')
@@ -95,9 +130,10 @@ function App() {
   const [providerStatus, setProviderStatus] = useState('Discover providers for the selected runtime.')
   const [discoveredModels, setDiscoveredModels] = useState<DiscoveredModel[] | null>(null)
   const [modelStatus, setModelStatus] = useState('Load models for the selected runtime.')
-  const [discoveredAccounts, setDiscoveredAccounts] = useState<DiscoveredAccount[] | null>(null)
-  const [accountStatus, setAccountStatus] = useState('Sync accounts for the selected runtime.')
-  const accountRequest = useRef(0)
+  const [modelStatistics, setModelStatistics] = useState<ModelStatistics | null>(null)
+  const [statisticsStatus, setStatisticsStatus] = useState('')
+  const [statisticsLoading, setStatisticsLoading] = useState(false)
+  const statisticsRequest = useRef(0)
   const providerRequest = useRef(0)
   const modelRequest = useRef(0)
   const providerContext = useRef(0)
@@ -111,6 +147,74 @@ function App() {
   }, [logs])
 
   const hasUnsavedConfig = loadedConfig ? configContent !== loadedConfig.content : configContent !== ''
+  const cliUnavailable = execution.mode === 'selected' && execution.installation === null
+  const cliBusy = processRunning || activating || cliUnavailable
+  const cliVersion = execution.mode === 'selected' ? execution.installation?.version : environment?.neurolink
+  const advancedUnavailable = execution.mode === 'selected' && !commands.includes(command)
+
+  const resetCliResults = () => {
+    providerContext.current += 1
+    providerRequest.current += 1
+    modelRequest.current += 1
+    statisticsRequest.current += 1
+    helpRequest.current += 1
+    setDiscoveredProviders(null)
+    setProviderStatus('Discover providers for the selected runtime.')
+    setDiscoveredModels(null)
+    setModelStatus('Load models for the selected runtime.')
+    setModelStatistics(null)
+    setStatisticsStatus('')
+    setStatisticsLoading(false)
+    setHelp('')
+    setCommands([])
+    activeInvocation.current += 1
+    setOutput('')
+    setStatus('Ready')
+    setStdinText('')
+  }
+
+  const changeCandidate = (candidate: InspectedInstallation | null) => {
+    setInstallationCandidate(candidate)
+    activationRequest.current += 1
+    setActivating(false)
+    setActivationStatus('')
+    if (execution.mode === 'selected') {
+      setExecution({ mode: 'selected', installation: null })
+      resetCliResults()
+    }
+  }
+
+  const activateCandidate = async () => {
+    if (!providerCandidate || processRunning || openaiCreating || activating) return
+    const candidate = installationTarget(providerCandidate)
+    const revision = ++activationRequest.current
+    resetCliResults()
+    setExecution({ mode: 'selected', installation: null })
+    setActivating(true)
+    setActivationStatus('Verifying the execution target')
+    try {
+      const response = await invoke<unknown>('verify_execution_installation', { request: candidate })
+      if (revision !== activationRequest.current) return
+      setExecution({ mode: 'selected', installation: parseExecutionInstallation(response, candidate) })
+      setActivationStatus('Selected installation activated for CLI actions. Each action revalidates this target.')
+      appendLog('installation', 'finished', 'Selected installation activated for CLI actions.')
+    } catch {
+      if (revision !== activationRequest.current) return
+      setActivationStatus('Installation activation failed. Inspect the installation and retry.')
+      appendLog('installation', 'failed', 'Installation activation failed.')
+    } finally {
+      if (revision === activationRequest.current) setActivating(false)
+    }
+  }
+
+  const useDetectedCli = () => {
+    if (processRunning || openaiCreating) return
+    activationRequest.current += 1
+    setActivating(false)
+    resetCliResults()
+    setExecution({ mode: 'detected' })
+    setActivationStatus('Detected CLI selected explicitly.')
+  }
 
   useEffect(() => {
     if (!hasUnsavedConfig) return
@@ -122,32 +226,30 @@ function App() {
   }, [hasUnsavedConfig])
 
   const updateContext = (nextDistro: string, nextCwd: string) => {
-    if (openaiCreateInProgress.current) return
+    if (processRunning || openaiCreateInProgress.current) return
     if (hasUnsavedConfig &&
         !window.confirm('Changing the runtime or working directory will discard unsaved configuration edits. Continue?')) return
     if (nextDistro !== distro) {
+      changeCandidate(null)
       environmentRequest.current += 1
       setEnvironment(null)
       setEnvironmentStatus('Checking local environment')
     }
-    providerContext.current += 1
+    activationRequest.current += 1
+    setActivating(false)
+    resetCliResults()
     openaiImportRequest.current += 1
     setOpenaiKey('')
     setOpenaiStatus('')
-    accountRequest.current += 1
     configSelection.current += 1
     setDistro(nextDistro)
     setCwd(nextCwd)
-    setDiscoveredProviders(null)
-    setProviderStatus('Discover providers for the selected runtime.')
-    setDiscoveredModels(null)
-    setModelStatus('Load models for the selected runtime.')
-    setDiscoveredAccounts(null)
-    setAccountStatus('Sync accounts for the selected runtime.')
     setConfigFiles([])
     setConfigPath('')
     setConfigContent('')
     setLoadedConfig(null)
+    setInspectionSource(null)
+    setConfigRawVisible(false)
     setConfigStatus('No configuration loaded')
   }
 
@@ -157,7 +259,7 @@ function App() {
     setProviderStatus('Discovering providers…')
     try {
       const output = await invoke<string>('discover_providers', {
-        request: { executable: null, args: [], cwd: cwd || null, distro: distro || null },
+        request: createCliRequest([], cwd, distro, execution),
       })
       const providers = parseProviderList(output)
       if (providerContext.current !== context || providerRequest.current !== requestId) return
@@ -176,7 +278,7 @@ function App() {
     setModelStatus('Loading models…')
     try {
       const output = await invoke<string>('discover_models', {
-        request: { executable: null, args: [], cwd: cwd || null, distro: distro || null },
+        request: createCliRequest([], cwd, distro, execution),
       })
       const models = parseModelRegistry(output)
       if (providerContext.current !== context || modelRequest.current !== requestId) return
@@ -189,39 +291,38 @@ function App() {
     }
   }
 
-  const discoverAccounts = async () => {
+  const discoverModelStatistics = async () => {
     const context = providerContext.current
-    const requestId = ++accountRequest.current
-    setAccountStatus('Loading accounts…')
+    const requestId = ++statisticsRequest.current
+    setModelStatistics(null)
+    setStatisticsLoading(true)
+    setStatisticsStatus('Loading model registry statistics')
     try {
-      const output = await invoke<string>('discover_accounts', {
-        request: { executable: null, args: [], cwd: cwd || null, distro: distro || null },
+      const output = await invoke<string>('discover_model_statistics', {
+        request: createCliRequest([], cwd, distro, execution),
       })
-      const accounts = parseAccounts(output)
-      if (providerContext.current !== context || accountRequest.current !== requestId) return
-      setDiscoveredAccounts(accounts)
-      setAccountStatus(accounts.length ? `${accounts.length} accounts discovered.` : 'No authenticated accounts found.')
+      const statistics = parseModelStatistics(output)
+      if (context !== providerContext.current || requestId !== statisticsRequest.current) return
+      setModelStatistics(statistics)
+      setStatisticsStatus('Model registry statistics loaded.')
     } catch (error) {
-      if (providerContext.current !== context || accountRequest.current !== requestId) return
-      setDiscoveredAccounts(null)
-      setAccountStatus(`Account discovery failed: ${redactPreview(String(error))}`)
+      if (context !== providerContext.current || requestId !== statisticsRequest.current) return
+      setStatisticsStatus(`Model statistics failed: ${redactPreview(String(error))}`)
+    } finally {
+      if (context === providerContext.current && requestId === statisticsRequest.current) setStatisticsLoading(false)
     }
   }
 
   const accountRuntime = distro ? `WSL distribution ${distro}` : environment?.runtime === 'linux' ? 'native Linux' : environment?.runtime === 'windows' ? 'native Windows' : 'the native runtime'
-  const accountTarget = `${accountRuntime}${cwd ? ` (working directory: ${cwd})` : ''}`
-
-  const blockAccountChanges = () => {
-    setAccountStatus(ACCOUNT_CHANGES_UNAVAILABLE)
-  }
-
-  const importCodexAccount = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    blockAccountChanges()
-  }
+  const accountTarget = execution.mode === 'selected'
+    ? execution.installation
+      ? `${accountRuntime}: ${execution.installation.package} (${execution.installation.version})${cwd ? ` (working directory: ${cwd})` : ''}`
+      : 'no active selected installation; inspect and activate a target'
+    : `${accountRuntime}${cwd ? ` (working directory: ${cwd})` : ''} (detected CLI)`
 
   useEffect(() => {
     let active = true
+    if (execution.mode === 'selected') return () => { active = false }
     invoke<string>('discover_cli', {
       request: { executable: null, args: [], cwd: cwd || null, distro: distro || null },
     })
@@ -236,7 +337,22 @@ function App() {
         if (active) setHelp(redactPreview(String(error)))
       })
     return () => { active = false }
-  }, [cwd, distro])
+  }, [cwd, distro, execution.mode])
+
+  const discoverCommandHelp = async () => {
+    const revision = ++helpRequest.current
+    const context = providerContext.current
+    try {
+      const text = await invoke<string>('discover_cli', { request: createCliRequest([], cwd, distro, execution) })
+      if (revision !== helpRequest.current || context !== providerContext.current) return
+      const discovered = parseTopLevelCommands(text)
+      setHelp(text)
+      setCommands(discovered)
+      setCommand((current) => discovered.includes(current) ? current : discovered[0] || 'generate')
+    } catch (error) {
+      if (revision === helpRequest.current && context === providerContext.current) setHelp(redactPreview(String(error)))
+    }
+  }
 
   const refreshEnvironment = async () => {
     const requestId = ++environmentRequest.current
@@ -308,14 +424,21 @@ function App() {
     selectedCommand: string,
     args: string[],
     category: ActivityLog['category'] = 'process',
-  ) => {
-    if (!processGate.current.tryStart()) return
+    options?: InvocationOptions,
+  ): Promise<ProcessResult | null> => {
+    if (!processGate.current.tryStart()) {
+      setStatus('A process is already running')
+      return null
+    }
     const invocation = ++activeInvocation.current
     setProcessRunning(true)
-    setActiveView('execute')
-    setCommand(selectedCommand)
-    setArgumentText(args.join(' '))
-    setOutput('')
+    setProcessSurface(options?.view ?? 'execute')
+    setActiveView(options?.view ?? 'execute')
+    if (options?.view !== 'generate') {
+      setCommand(selectedCommand)
+      setArgumentText(args.join(' '))
+      setOutput('')
+    }
     setStatus('Running')
     appendLog(category, 'running', processLogMessage('running'))
     unlistenRef.current.forEach((unlisten) => unlisten())
@@ -325,45 +448,70 @@ function App() {
       const unlistenOutput = await listen<{ stream: 'stdout' | 'stderr'; text: string }>(
         `neurolink-output-${id}`,
         (event) => {
-          if (activeInvocation.current === invocation) setOutput((current) => `${current}${event.payload.text}\n`)
+          if (activeInvocation.current !== invocation) return
+          if (options?.onOutput) options.onOutput(event.payload.stream, event.payload.text)
+          else setOutput((current) => `${current}${event.payload.text}\n`)
         },
       )
       if (activeInvocation.current !== invocation) {
         unlistenOutput()
-        return
+        return null
       }
       unlistenRef.current = [unlistenOutput]
       setSessionId(id)
-      const result = await runCli(id, {
-        executable: null,
-        args: [selectedCommand, ...args],
-        cwd: cwd || null,
-        distro: distro || null,
-      })
-      if (activeInvocation.current !== invocation) return
+      const result = await runCli(id, createCliRequest([selectedCommand, ...args], cwd, distro, execution))
+      if (activeInvocation.current !== invocation) return null
       const { cancelled, exitCode, error } = result
-      setStatus(error ? `Process error: ${redactPreview(error)}` : cancelled ? 'Cancelled' : exitCode === null ? 'Process terminated without an exit code' : exitCode === 0 ? 'Finished (exit 0)' : `Failed (exit ${exitCode})`)
-      setSessionId(null)
       const outcome = processOutcome(result)
+      if (outcome === 'finished') options?.onSuccess?.()
+      setStatus(options?.view === 'generate'
+        ? outcome === 'finished' ? 'Generation completed' : outcome === 'cancelled' ? 'Generation cancelled' : 'Generation failed or result unavailable.'
+        : error ? `Process error: ${redactPreview(error)}` : cancelled ? 'Cancelled' : exitCode === null ? 'Process terminated without an exit code' : exitCode === 0 ? 'Finished (exit 0)' : `Failed (exit ${exitCode})`)
+      setSessionId(null)
       appendLog(category, outcome, processLogMessage(outcome), exitCode ?? undefined)
+      return result
     } catch (error) {
-      if (activeInvocation.current !== invocation) return
+      if (activeInvocation.current !== invocation) return null
       unlistenRef.current.forEach((unlisten) => unlisten())
       unlistenRef.current = []
       setSessionId(null)
-      setStatus('Process failed or result unavailable')
+      setStatus(options?.view === 'generate' ? 'Generation failed or result unavailable.' : 'Process failed or result unavailable')
       const message = redactPreview(String(error))
-      setOutput(message)
+      if (options?.view !== 'generate') setOutput(message)
       appendLog(category, 'failed', processLogMessage('failed'))
+      return null
     } finally {
       processGate.current.finish()
       if (activeInvocation.current === invocation) {
+        unlistenRef.current.forEach((unlisten) => unlisten())
+        unlistenRef.current = []
         cancelRequest.current?.abort()
         cancelRequest.current = null
         setCancelPending(false)
         setProcessRunning(false)
+        setProcessSurface(null)
       }
     }
+  }
+
+  const generateContent = async (draft: GenerationDraft): Promise<GenerationOutcome> => {
+    const output = createGenerationOutput()
+    let generated: GenerationResult | null = null
+    let reason: 'process' | 'invalid-output' | 'output-limit' = 'process'
+    const result = await runInvocation('generate', buildGenerationArgs(draft, discoveredModels ?? []), 'process', {
+      view: 'generate',
+      onOutput: (stream, text) => output.append(stream, text),
+      onSuccess: () => {
+        try {
+          generated = parseGenerationResult(output.finish())
+        } catch (error) {
+          if (error instanceof GenerationOutputError) reason = error.reason
+          throw error
+        }
+      },
+    })
+    if (result && processOutcome(result) === 'cancelled') return { status: 'cancelled' }
+    return generated ? { status: 'finished', result: generated } : { status: 'failed', reason }
   }
 
   const cancel = async () => {
@@ -395,6 +543,10 @@ function App() {
   }
 
   const runAdvanced = async () => {
+    if (advancedUnavailable) {
+      setStatus('Discover commands for this installation before using the advanced runner.')
+      return
+    }
     const invocation = buildCliInvocation(command, argumentText, cwd || undefined, distro || undefined)
     await runInvocation(invocation.command, invocation.args)
   }
@@ -450,6 +602,8 @@ function App() {
     setConfigPath(path)
     setConfigContent('')
     setLoadedConfig(null)
+    setInspectionSource(null)
+    setConfigRawVisible(false)
     setConfigStatus('Open the selected configuration file.')
   }
 
@@ -457,9 +611,10 @@ function App() {
     if (!path) return
     if (hasUnsavedConfig &&
         !window.confirm('Opening a file will discard unsaved configuration edits. Continue?')) return
-    if (!window.confirm('This file may contain secrets. Opening it will display its raw contents. Continue?')) return
+    setConfigRawVisible(false)
     const context = providerContext.current
     const selection = ++configSelection.current
+    setConfigRevision((revision) => revision + 1)
     const targetDistro = distro
     setConfigStatus('Loading configuration')
     try {
@@ -470,6 +625,7 @@ function App() {
       setConfigPath(document.path)
       setConfigContent(document.content)
       setLoadedConfig({ path: document.path, distro: targetDistro, content: document.content })
+      setInspectionSource({ path: document.path, content: document.content, origin: 'file' })
       setConfigStatus('Configuration loaded')
     } catch (error) {
       if (providerContext.current !== context || configSelection.current !== selection) return
@@ -558,15 +714,22 @@ function App() {
     <main className="app-shell">
       <aside>
         <div className="brand"><span className="brand-mark">N</span><div><strong>NeuroLink</strong><small>Desktop</small></div></div>
+        <details className="execution-context">
+          <summary>{execution.mode === 'detected' ? 'CLI: detected installation'
+            : execution.installation ? `CLI: selected ${execution.installation.version}` : 'CLI: selected target unavailable'}</summary>
+          <p>{execution.mode === 'detected' ? 'CLI actions use the detected installation until you explicitly select a target.'
+            : execution.installation ? `${execution.installation.node}\n${execution.installation.package}\n${execution.installation.entry}`
+              : 'Inspect and activate an installation, or explicitly choose Use detected CLI. No automatic fallback is used.'}</p>
+        </details>
         <nav className="view-nav" aria-label="NeuroLink management">
           {navItems.map(([view, label]) => (
             <button type="button" key={view} className={activeView === view ? 'active' : ''} onClick={() => setActiveView(view)}>{label}</button>
           ))}
         </nav>
         <label htmlFor="distro">WSL distribution</label>
-        <input id="distro" value={distro} onChange={(event) => updateContext(event.target.value, cwd)} placeholder="Windows native (leave empty)" disabled={openaiCreating} />
+        <input id="distro" value={distro} onChange={(event) => updateContext(event.target.value, cwd)} placeholder="Windows native (leave empty)" disabled={processRunning || openaiCreating} />
         <label htmlFor="cwd">Working directory</label>
-        <input id="cwd" value={cwd} onChange={(event) => updateContext(distro, event.target.value)} placeholder="Optional" disabled={openaiCreating} />
+        <input id="cwd" value={cwd} onChange={(event) => updateContext(distro, event.target.value)} placeholder="Optional" disabled={processRunning || openaiCreating} />
         {activeView === 'execute' && (
           <>
             <label htmlFor="command">Advanced command</label>
@@ -584,26 +747,23 @@ function App() {
         </header>
 
         <div className="toolbar">
-          {(activeView === 'accounts' || activeView === 'providers' || activeView === 'models') && (
+          {(activeView === 'providers' || activeView === 'models') && (
             <input aria-label="Search records" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search..." />
-          )}
-          {activeView === 'accounts' && (
-            <>
-              <button type="button" className="secondary" onClick={() => void discoverAccounts()}>Sync accounts</button>
-              <button type="button" className="secondary" disabled={processRunning} onClick={() => runInvocation('auth', ['status'], 'process')}>Check status</button>
-            </>
           )}
           {activeView === 'providers' && (
             <>
-              <button type="button" className="secondary" onClick={discoverProviders}>Discover providers</button>
+              <button type="button" className="secondary" disabled={cliBusy} onClick={discoverProviders}>Discover providers</button>
             </>
           )}
           {activeView === 'models' && (
             <>
-              <button type="button" className="secondary" onClick={discoverModels}>Load model registry</button>
-              <button type="button" className="secondary" disabled={processRunning} onClick={() => runInvocation('models', ['stats'], 'process')}>Registry stats</button>
+              <button type="button" className="secondary" disabled={cliBusy} onClick={discoverModels}>Load model registry</button>
+              <button type="button" className="secondary" disabled={cliBusy || statisticsLoading || !cliVersion} onClick={discoverModelStatistics}>Registry stats</button>
             </>
           )}
+          {activeView === 'generate' && <button type="button" className="secondary"
+            disabled={cliBusy || execution.mode !== 'selected' || cliVersion !== '13.20.6'}
+            onClick={() => void discoverModels()}>Load generation models</button>}
           {activeView === 'logs' && (
             <>
               <input aria-label="Search logs" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search logs..." />
@@ -631,16 +791,103 @@ function App() {
               <p key={program} role="alert">{program}: {redactPreview(issue)}. Retry with Refresh.</p>
             ))}
             <section className="management-card actions-card">
-              <button type="button" onClick={() => manageNeuroLink('install')} disabled={processRunning || !environment?.npm}>Install</button>
-              <button type="button" className="secondary" onClick={() => manageNeuroLink('update')} disabled={processRunning || !environment?.neurolink}>Update</button>
-              <button type="button" className="danger" onClick={() => manageNeuroLink('uninstall')} disabled={processRunning || !environment?.neurolink}>Uninstall</button>
+              <button type="button" onClick={() => manageNeuroLink('install')} disabled={processRunning || execution.mode === 'selected' || !environment?.npm}>Install</button>
+              <button type="button" className="secondary" onClick={() => manageNeuroLink('update')} disabled={processRunning || execution.mode === 'selected' || !environment?.neurolink}>Update</button>
+              <button type="button" className="danger" onClick={() => manageNeuroLink('uninstall')} disabled={processRunning || execution.mode === 'selected' || !environment?.neurolink}>Uninstall</button>
+            </section>
+            <p>These npm actions manage the detected global installation, not an arbitrary inspected package.</p>
+            <InstallationDiscoveryView key={JSON.stringify(distro ? ['wsl', distro] : [environment?.runtime, null])}
+              runtime={environment?.runtime ?? null} distro={distro} disabled={processRunning || openaiCreating}
+              initialCandidate={providerCandidate} onCandidateChange={changeCandidate} />
+            <section className="execution-target" aria-label="CLI execution target">
+              <h2>CLI execution target</h2>
+              <p>{execution.mode === 'detected' ? 'CLI actions currently use the detected installation.'
+                : execution.installation ? `Selected package: ${execution.installation.package} (${execution.installation.version}).`
+                  : 'Selected CLI actions are unavailable until an installation is activated. No detected-CLI fallback is used.'}</p>
+              <p>Activation verifies the inspected paths without importing the SDK or running its CLI.
+                Subsequent CLI actions may read configuration and initialize the SDK. Only the observed 13.20.6 contract is supported here.</p>
+              <div className="execution-actions">
+                <button type="button" onClick={() => void activateCandidate()}
+                  disabled={!providerCandidate || providerCandidate.version !== '13.20.6' || processRunning || openaiCreating || activating}>Use this installation</button>
+                <button type="button" className="secondary" onClick={useDetectedCli}
+                  disabled={execution.mode === 'detected' || processRunning || openaiCreating}>Use detected CLI</button>
+              </div>
+              {activationStatus && <p role="status">{activationStatus}</p>}
             </section>
           </div>
         )}
 
         {activeView === 'config' && (
           <div className="config-view">
-            <form className="openai-form" onSubmit={(event) => void createOpenAIConfig(event)}>
+            <div className="config-heading"><h2>Inspect configuration</h2><a href="#openai-creation">Create a new OpenAI configuration</a></div>
+            <div className="config-controls">
+              <button type="button" className="secondary" onClick={discoverConfigFiles}>Discover files</button>
+              <select aria-label="Discovered configuration file" value={configPath} onChange={(event) => updateConfigPath(event.target.value)}>
+                <option value="">Select a configuration file</option>
+                {configFiles.map((path) => <option key={path} value={path}>{path}</option>)}
+              </select>
+              <input value={configPath} onChange={(event) => updateConfigPath(event.target.value)} aria-label="Configuration file path" placeholder="Explicit config path" />
+              <button type="button" onClick={() => readConfig()} disabled={!configPath}>Open</button>
+              <button type="button" className="secondary" disabled aria-describedby="config-save-limitation">Save with backup</button>
+            </div>
+            <p className="config-status" role="status">{configStatus}</p>
+            <p id="config-save-limitation">Saving Linux configuration is unavailable because concurrent changes can race the final replacement. Editing existing Windows and WSL files is also unavailable until safe writes are supported.</p>
+            {inspectionSource && <ConfigurationInspector key={configRevision} path={inspectionSource.path} content={configContent} source={configContent !== inspectionSource.content ? 'draft' : inspectionSource.origin} />}
+            <button type="button" className="secondary" disabled={!inspectionSource} onClick={() => {
+              if (configRawVisible || window.confirm('Raw configuration may contain credentials and other secrets. Display the advanced raw editor?')) setConfigRawVisible(!configRawVisible)
+            }}>{configRawVisible ? 'Hide raw editor' : 'Open raw editor'}</button>
+            {configRawVisible && <textarea className="config-editor" value={configContent} onChange={(event) => {
+              configSelection.current += 1
+              setConfigRevision((revision) => revision + 1)
+              setConfigContent(event.target.value)
+              setConfigStatus('Configuration edited.')
+            }} spellCheck={false} aria-label="Configuration file content" />}
+            <div className="config-actions">
+              <label className="file-action">
+                Import file
+                <input
+                  type="file"
+                  onChange={async (event) => {
+                    const file = event.target.files?.[0]
+                    if (!file) return
+                    event.target.value = ''
+                    if (hasUnsavedConfig && !window.confirm('Importing a file will discard unsaved configuration edits. Continue?')) return
+                    const context = providerContext.current
+                    const selection = ++configSelection.current
+                    try {
+                      const content = await file.text()
+                      if (providerContext.current !== context || configSelection.current !== selection) return
+                      setConfigContent(content)
+                      setInspectionSource({ path: file.name, content, origin: 'imported' })
+                      setConfigRawVisible(false)
+                      setConfigRevision((revision) => revision + 1)
+                      setConfigStatus(`Imported ${file.name} for inspection; existing files have not been modified.`)
+                    } catch {
+                      if (providerContext.current === context && configSelection.current === selection) {
+                        setConfigStatus('Unable to read the imported file.')
+                      }
+                    }
+                  }}
+                />
+              </label>
+              <button type="button" className="secondary" onClick={() => {
+                if (!inspectionSource) return
+                if (!window.confirm('The exported file may contain secrets in plain text. Continue?')) return
+                const format = configFileFormat(inspectionSource.path)
+                const extension = format === 'dotenv' ? 'env' : format ?? 'txt'
+                const blob = new Blob([configContent], { type: extension === 'json' ? 'application/json' : extension === 'yaml' ? 'application/yaml' : 'text/plain' })
+                const url = URL.createObjectURL(blob)
+                const link = document.createElement('a')
+                link.href = url
+                link.download = `neurolink-config.${extension}`
+                link.click()
+                URL.revokeObjectURL(url)
+              }} disabled={!inspectionSource}>Export file</button>
+              <button type="button" className="secondary" disabled={processRunning} onClick={() => runInvocation('config', ['validate'], 'configuration')}>Validate active CLI configuration</button>
+            </div>
+            <p>CLI validation checks NeuroLink's active configuration, not the editor contents.</p>
+            <p>Configuration reset is unavailable here until safe backup and conflict handling are supported. Advanced commands can still modify files.</p>
+            <form id="openai-creation" className="openai-form" onSubmit={(event) => void createOpenAIConfig(event)}>
               <h2>Create a new OpenAI configuration</h2>
               <p>Creates only a new .env in an existing native Windows directory on a local NTFS drive, without links in its path. An existing file is never replaced. The file contains your API key in plaintext. Linux and WSL creation are unavailable.</p>
               <p>Inherited environment values take precedence. DOTENV_CONFIG_PATH can select another file and NEUROLINK_DOTENV can disable loading. Validation checks syntax, not connectivity.</p>
@@ -674,105 +921,15 @@ function App() {
               <div><button type="submit" disabled={openaiCreating || Boolean(distro) || environment?.runtime !== 'windows'}>Create OpenAI configuration</button></div>
               <p role="status">{openaiStatus}</p>
             </form>
-            <div className="config-controls">
-              <button type="button" className="secondary" onClick={discoverConfigFiles}>Discover files</button>
-              <select aria-label="Discovered configuration file" value={configPath} onChange={(event) => updateConfigPath(event.target.value)}>
-                <option value="">Select a configuration file</option>
-                {configFiles.map((path) => <option key={path} value={path}>{path}</option>)}
-              </select>
-              <input value={configPath} onChange={(event) => updateConfigPath(event.target.value)} aria-label="Configuration file path" placeholder="Explicit config path" />
-              <button type="button" onClick={() => readConfig()} disabled={!configPath}>Open</button>
-              <button type="button" className="secondary" disabled aria-describedby="config-save-limitation">Save with backup</button>
-            </div>
-            <p className="config-status" role="status">{configStatus}</p>
-            <p id="config-save-limitation">Saving Linux configuration is unavailable because concurrent changes can race the final replacement. Editing existing Windows and WSL files is also unavailable until safe writes are supported.</p>
-            <textarea className="config-editor" value={configContent} onChange={(event) => {
-              configSelection.current += 1
-              setConfigContent(event.target.value)
-              setConfigStatus('Configuration edited.')
-            }} spellCheck={false} aria-label="Configuration file content" />
-            <div className="config-actions">
-              <label className="file-action">
-                Import file
-                <input
-                  type="file"
-                  accept=".json,.yaml,.yml,.txt"
-                  disabled={!loadedConfig || loadedConfig.path !== configPath}
-                  onChange={async (event) => {
-                    const file = event.target.files?.[0]
-                    if (!file) return
-                    event.target.value = ''
-                    if (hasUnsavedConfig && !window.confirm('Importing a file will discard unsaved configuration edits. Continue?')) return
-                    if (!window.confirm('The imported file may contain secrets. Its raw contents will be displayed. Continue?')) return
-                    const context = providerContext.current
-                    const selection = configSelection.current
-                    try {
-                      const content = await file.text()
-                      if (providerContext.current !== context || configSelection.current !== selection) return
-                      setConfigContent(content)
-                      setConfigStatus(`Imported ${file.name}; review before saving to the open file.`)
-                    } catch {
-                      if (providerContext.current === context && configSelection.current === selection) {
-                        setConfigStatus('Unable to read the imported file.')
-                      }
-                    }
-                  }}
-                />
-              </label>
-              {!loadedConfig && <span>Open the destination file before importing.</span>}
-              <button type="button" className="secondary" onClick={() => {
-                if (!configContent) return
-                if (!window.confirm('The exported file may contain secrets in plain text. Continue?')) return
-                const extension = configPath.toLowerCase().endsWith('.env') ? 'env' : configPath.toLowerCase().endsWith('.json') ? 'json' : 'yaml'
-                const blob = new Blob([configContent], { type: extension === 'json' ? 'application/json' : extension === 'env' ? 'text/plain' : 'application/yaml' })
-                const url = URL.createObjectURL(blob)
-                const link = document.createElement('a')
-                link.href = url
-                link.download = `neurolink-config.${extension}`
-                link.click()
-                URL.revokeObjectURL(url)
-              }} disabled={!configContent}>Export file</button>
-              <button type="button" className="secondary" disabled={processRunning} onClick={() => runInvocation('config', ['validate'], 'configuration')}>Validate active CLI configuration</button>
-            </div>
-            <p>CLI validation checks NeuroLink's active configuration, not the editor contents.</p>
-            <p>Configuration reset is unavailable here until safe backup and conflict handling are supported. Advanced commands can still modify files.</p>
           </div>
-        )}
-
-        {activeView === 'accounts' && (
-          <>
-          <section className="inventory-view">
-            <h2>Authenticated NeuroLink accounts</h2>
-            <p>Source: {accountTarget} (read-only discovery).</p>
-            <p id="account-write-limitation">{ACCOUNT_CHANGES_UNAVAILABLE}</p>
-            <p>The advanced command runner is separate: it can still change accounts and does not provide protection against concurrent external writers.</p>
-            <p role="status">{accountStatus}</p>
-            <p>Token status does not indicate whether an account is enabled in the proxy pool. Pool status is not available in the account list.</p>
-            <form className="account-import" onSubmit={importCodexAccount} aria-describedby="account-write-limitation">
-              <label htmlFor="codex-label">Codex account label</label>
-              <input id="codex-label" autoComplete="off" disabled aria-describedby="account-write-limitation" />
-              <button type="submit" disabled>Import existing Codex login (unavailable)</button>
-            </form>
-            {discoveredAccounts && discoveredAccounts.length > 0 && !discoveredAccounts.some((item) => matches([item.key, item.provider, item.label, item.status])) && <p>No accounts match the search.</p>}
-            {discoveredAccounts && discoveredAccounts.length > 0 && (
-              <table>
-                <thead><tr><th>Account</th><th>Provider</th><th>Label</th><th>Token status</th><th>Actions</th></tr></thead>
-                <tbody>{discoveredAccounts.filter((item) => matches([item.key, item.provider, item.label, item.status])).map((item) => (
-                  <tr key={item.key}><td>{item.key}</td><td>{item.provider}</td><td>{item.label || 'Default'}</td><td>{item.status}</td><td className="row-actions">
-                    <button type="button" className="secondary" disabled aria-describedby="account-write-limitation" onClick={blockAccountChanges}>Enable</button>
-                    <button type="button" className="secondary" disabled aria-describedby="account-write-limitation" onClick={blockAccountChanges}>Disable</button>
-                    <button type="button" className="danger" disabled aria-describedby="account-write-limitation" onClick={blockAccountChanges}>Remove</button>
-                  </td></tr>
-                ))}</tbody>
-              </table>
-            )}
-          </section>
-          </>
         )}
 
         {activeView === 'providers' && (
           <>
           <section className="inventory-view">
+            <ProviderCatalogView candidate={providerCandidate} disabled={processRunning || openaiCreating}
+              onResult={(result) => appendLog('system', result, result === 'finished'
+                ? 'Provider catalogue source verified.' : 'Provider catalogue verification failed.')} />
             <h2>Providers listed by NeuroLink setup</h2>
             <p>Source: {accountTarget} (read-only discovery).</p>
             <p>This list may not include every supported provider. It does not show configured connections.</p>
@@ -792,11 +949,19 @@ function App() {
         )}
 
         {activeView === 'models' && (
-          <>
           <section className="inventory-view">
-            <h2>NeuroLink model registry (read-only)</h2>
+            {(!modelStatistics || discoveredModels) && <h2>NeuroLink model registry (read-only)</h2>}
             <p>Source: {accountTarget} (read-only discovery). Model changes are not available here.</p>
-            <p role="status">{modelStatus}</p>
+            {(!modelStatistics || discoveredModels) && <p role="status">{modelStatus}</p>}
+            {statisticsStatus && <p role="status">{statisticsStatus}</p>}
+            <div className="model-operations">
+              <ModelResolutionView key={JSON.stringify([cwd, distro, cliVersion, execution])}
+                models={discoveredModels} cwd={cwd} distro={distro} execution={execution} disabled={cliBusy || !cliVersion} />
+              <ModelComparisonView key={JSON.stringify(['compare', cwd, distro, cliVersion, execution])}
+                models={discoveredModels} cwd={cwd} distro={distro} execution={execution} disabled={cliBusy || !cliVersion} />
+              {(['search', 'best'] as const).map((mode) => <ModelRankingView key={JSON.stringify([mode, cwd, distro, cliVersion, execution])}
+                mode={mode} models={discoveredModels} cwd={cwd} distro={distro} execution={execution} disabled={cliBusy || !cliVersion} />)}
+            </div>
             {discoveredModels && discoveredModels.length > 0 && !discoveredModels.some((item) => matches([item.id, item.name, item.provider, ...item.aliases])) && <p>No models match the search.</p>}
             {discoveredModels && discoveredModels.length > 0 && (
               <table>
@@ -806,8 +971,8 @@ function App() {
                 ))}</tbody>
               </table>
             )}
+            {modelStatistics && <ModelStatisticsView statistics={modelStatistics} />}
           </section>
-          </>
         )}
 
         {activeView === 'logs' && (
@@ -830,10 +995,12 @@ function App() {
               <label htmlFor="arguments">Arguments and options</label>
               <textarea id="arguments" value={argumentText} onChange={(event) => setArgumentText(event.target.value)} spellCheck={false} />
               <div className="actions">
-                <button type="button" onClick={runAdvanced} disabled={processRunning}>Run</button>
+                <button type="button" onClick={runAdvanced} disabled={cliBusy || advancedUnavailable}>Run</button>
+                <button type="button" className="secondary" onClick={() => void discoverCommandHelp()} disabled={cliBusy}>Discover commands</button>
                 <button type="button" className="danger" onClick={cancel} disabled={!sessionId || cancelPending}>Cancel</button>
               </div>
-              <p>Prompts without a line break may not appear. Cancellation may leave subprocesses running, especially on Windows.</p>
+              {advancedUnavailable && <p>Discover commands for the selected installation before running an advanced invocation.</p>}
+              <p>Prompts without a line break may not appear. Native Windows cancellation terminates the command&apos;s owned process tree. Linux and WSL descendant cleanup is not verified.</p>
               {sessionId && (
                 <div className="interactive-input">
                   <label htmlFor="stdin">Interactive response</label>
@@ -848,6 +1015,20 @@ function App() {
             </div>
           </div>
         )}
+        <section hidden={activeView !== 'accounts'} className="inventory-view">
+          <AccountStoreView key={JSON.stringify([cwd, distro, execution])} context={execution}
+            source={accountTarget} disabled={cliBusy || openaiCreating}
+            onResult={(result) => appendLog('system', result === 'failed' ? 'failed' : 'finished',
+              result === 'failed' ? 'Account-store inspection failed.'
+                : result === 'missing' ? 'Selected account store is missing.' : 'Stored account metadata read.')} />
+        </section>
+        <section hidden={activeView !== 'generate'}>
+          <GenerationView key={JSON.stringify([cwd, distro, execution])} models={discoveredModels}
+            disabled={cliBusy || execution.mode !== 'selected' || cliVersion !== '13.20.6'}
+            running={processRunning && processSurface === 'generate'} cancelPending={cancelPending}
+            source={accountTarget} onRun={generateContent} onCancel={() => void cancel()} />
+          {activeView === 'generate' && <p className="generation-model-status" role="status">{modelStatus}</p>}
+        </section>
       </section>
 
     </main>

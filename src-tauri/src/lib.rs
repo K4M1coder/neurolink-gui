@@ -11,12 +11,103 @@ use tauri::{Emitter, State};
 
 #[cfg(windows)]
 mod openai_windows;
+#[cfg(windows)]
+mod windows_process;
 mod startup_profile;
+mod installation_discovery;
+mod provider_contract;
+mod provider_snapshot;
+mod provider_catalog_ipc;
+mod account_store_ipc;
 
+#[tauri::command]
+async fn inspect_installation(selection: installation_discovery::Selection) -> installation_discovery::Outcome {
+    if startup_profile::active() {
+        return installation_discovery::Outcome::Error {
+            message: "Installation inspection is unavailable in an isolated native test profile".into(),
+        };
+    }
+    match tauri::async_runtime::spawn_blocking(move || installation_discovery::discover(&selection)).await {
+        Ok(outcome) => outcome,
+        Err(_) => installation_discovery::Outcome::Error {
+            message: "Installation inspection worker failed".into(),
+        },
+    }
+}
+
+fn verify_execution_installation_blocking(request: installation_discovery::Installation) -> Result<installation_discovery::Installation, String> {
+    if startup_profile::active() {
+        return Err("Selected installation verification is unavailable in an isolated native test profile".into());
+    }
+    let selection = installation_discovery::Selection {
+        runtime: request.runtime.clone(), node: request.node.clone(), package: request.package.clone(),
+    };
+    match installation_discovery::discover(&selection) {
+        installation_discovery::Outcome::Found(found) if found == request && found.version == "13.20.6" => Ok(found),
+        _ => Err("Selected installation is unavailable or has changed".into()),
+    }
+}
+
+#[tauri::command]
+async fn verify_execution_installation(request: installation_discovery::Installation) -> Result<installation_discovery::Installation, String> {
+    if startup_profile::active() {
+        return Err("Selected installation verification is unavailable in an isolated native test profile".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || verify_execution_installation_blocking(request))
+        .await.map_err(|_| "Selected installation verification failed".to_string())?
+}
+
+#[derive(Default)]
 struct ProcessState {
-    children: Arc<Mutex<HashMap<String, Child>>>,
+    children: Arc<Mutex<HashMap<String, RunningProcess>>>,
     stdin: Arc<Mutex<HashMap<String, Arc<Mutex<ChildStdin>>>>>,
     cancelled: Arc<Mutex<HashSet<String>>>,
+    sessions: Arc<Mutex<HashMap<String, Arc<Mutex<SessionPhase>>>>>,
+}
+
+enum SessionPhase {
+    Preparing { cancelled: bool },
+    Running,
+}
+
+// The session gate serializes cancellation with launch. The registry lock is
+// never held while preparation runs or while the child is being spawned.
+struct SessionReservation {
+    sessions: Arc<Mutex<HashMap<String, Arc<Mutex<SessionPhase>>>>>,
+    id: String,
+    phase: Arc<Mutex<SessionPhase>>,
+}
+
+impl Drop for SessionReservation {
+    fn drop(&mut self) {
+        let mut sessions = match self.sessions.lock() {
+            Ok(sessions) => sessions,
+            Err(poisoned) => {
+                eprintln!("Process session cleanup recovered a poisoned registry");
+                poisoned.into_inner()
+            }
+        };
+        if sessions.get(&self.id).is_some_and(|phase| Arc::ptr_eq(phase, &self.phase)) {
+            sessions.remove(&self.id);
+        }
+    }
+}
+
+fn reserve_cli_session(state: &ProcessState, id: &str) -> Result<SessionReservation, String> {
+    let mut sessions = state.sessions.lock().map_err(|_| "Process state unavailable")?;
+    let children = state.children.lock().map_err(|_| "Process state unavailable")?;
+    if sessions.contains_key(id) || children.contains_key(id) {
+        return Err("Process session is already active".into());
+    }
+    let phase = Arc::new(Mutex::new(SessionPhase::Preparing { cancelled: false }));
+    sessions.insert(id.to_string(), phase.clone());
+    Ok(SessionReservation { sessions: state.sessions.clone(), id: id.into(), phase })
+}
+
+struct RunningProcess {
+    child: Child,
+    #[cfg(windows)]
+    job: Option<windows_process::ProcessJob>,
 }
 
 #[derive(Deserialize)]
@@ -25,6 +116,7 @@ struct RunRequest {
     args: Vec<String>,
     cwd: Option<String>,
     distro: Option<String>,
+    installation: Option<installation_discovery::Installation>,
 }
 
 #[derive(Deserialize)]
@@ -442,6 +534,35 @@ fn redact(text: &str) -> String {
 fn build_command(request: &RunRequest) -> Result<(String, Command), String> {
     startup_profile::check_native(request.distro.as_deref())?;
     if let Some(cwd) = request.cwd.as_deref() { startup_profile::check_path(Path::new(cwd))?; }
+    if let Some(installation) = &request.installation {
+        if startup_profile::active() {
+            return Err("Selected installation verification is unavailable in an isolated native test profile".into());
+        }
+        if request.executable.is_some() {
+            return Err("Selected installation cannot be combined with an executable override".into());
+        }
+        let matches_runtime = match &installation.runtime {
+            installation_discovery::Runtime::Wsl { distribution } => request.distro.as_ref() == Some(distribution),
+            _ => request.distro.is_none(),
+        };
+        if !matches_runtime {
+            return Err("Selected installation runtime does not match the request".into());
+        }
+        let selected = verify_execution_installation_blocking(installation.clone())?;
+        let mut command = if let Some(distro) = &request.distro {
+            let mut command = Command::new("wsl.exe");
+            command.arg("-d").arg(distro);
+            if let Some(cwd) = &request.cwd { command.arg("--cd").arg(cwd); }
+            command.arg("--").arg(&selected.node);
+            command
+        } else {
+            let mut command = Command::new(&selected.node);
+            if let Some(cwd) = &request.cwd { command.current_dir(cwd); }
+            command
+        };
+        command.arg(&selected.entry).args(&request.args);
+        return Ok((command.get_program().to_string_lossy().into_owned(), command));
+    }
     let executable = request.executable.clone().unwrap_or_else(|| {
         if cfg!(windows) && request.distro.is_none() {
             "neurolink.cmd".to_string()
@@ -474,7 +595,12 @@ fn build_command(request: &RunRequest) -> Result<(String, Command), String> {
 }
 
 #[tauri::command]
-fn discover_cli(request: RunRequest) -> Result<String, String> {
+async fn discover_cli(request: RunRequest) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || discover_cli_blocking(request)).await
+        .map_err(|_| "CLI discovery worker failed".to_string())?
+}
+
+fn discover_cli_blocking(request: RunRequest) -> Result<String, String> {
     let mut args = request.args.clone();
     if args.is_empty() {
         args.push("--help".to_string());
@@ -501,7 +627,12 @@ fn discover_cli(request: RunRequest) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn discover_providers(request: RunRequest) -> Result<String, String> {
+async fn discover_providers(request: RunRequest) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || discover_providers_blocking(request)).await
+        .map_err(|_| "Provider discovery worker failed".to_string())?
+}
+
+fn discover_providers_blocking(request: RunRequest) -> Result<String, String> {
     let request = RunRequest { args: vec!["setup".into(), "--list".into()], ..request };
     let (_, mut command) = build_command(&request)?;
     let output = command.output().map_err(|error| format!("Unable to start provider discovery: {error}"))?;
@@ -512,7 +643,12 @@ fn discover_providers(request: RunRequest) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn discover_models(request: RunRequest) -> Result<String, String> {
+async fn discover_models(request: RunRequest) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || discover_models_blocking(request)).await
+        .map_err(|_| "Model discovery worker failed".to_string())?
+}
+
+fn discover_models_blocking(request: RunRequest) -> Result<String, String> {
     let request = RunRequest { args: vec!["models".into(), "list".into(), "--format".into(), "json".into()], ..request };
     let (_, mut command) = build_command(&request)?;
     let output = command.output().map_err(|error| format!("Unable to start model discovery: {error}"))?;
@@ -523,46 +659,230 @@ fn discover_models(request: RunRequest) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn discover_accounts(request: RunRequest) -> Result<String, String> {
-    let request = RunRequest { args: vec!["auth".into(), "list".into(), "--format".into(), "json".into()], ..request };
+async fn discover_model_statistics(request: RunRequest) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || read_model_statistics(request))
+        .await
+        .map_err(|error| format!("Model statistics worker failed: {error}"))?
+}
+
+fn read_model_statistics(request: RunRequest) -> Result<String, String> {
+    read_model_registry_json(request,
+        vec!["models".into(), "stats".into(), "--format".into(), "json".into()],
+        "Model statistics")
+}
+
+#[tauri::command]
+async fn resolve_model(request: RunRequest, model: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let model = model_reference(&model)?;
+        read_model_registry_json(request,
+            vec!["models".into(), "resolve".into(), model.into(), "--format".into(), "json".into()],
+            "Model resolution")
+    })
+        .await
+        .map_err(|error| format!("Model resolution worker failed: {error}"))?
+}
+
+fn model_reference(model: &str) -> Result<String, String> {
+    let model = model.trim();
+    if model.is_empty() || model.starts_with('-') || model.chars().any(char::is_control) {
+        return Err("Enter a model name or alias without option prefixes or control characters".into());
+    }
+    Ok(model.into())
+}
+
+#[tauri::command]
+async fn compare_models(request: RunRequest, models: Vec<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if models.is_empty() { return Err("Add at least one model to compare".into()); }
+        let references = models.iter().map(|model| model_reference(model)).collect::<Result<Vec<_>, _>>()?;
+        let mut args = vec!["models".into(), "compare".into()];
+        let count = references.len();
+        args.extend(references);
+        args.extend(["--format".into(), "json".into()]);
+        let text = read_model_registry_json(request, args, "Model comparison")?;
+        let parsed: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|_| "Unrecognized model comparison from NeuroLink".to_string())?;
+        let returned = parsed.get("models").and_then(serde_json::Value::as_array)
+            .ok_or("Unrecognized model comparison from NeuroLink")?;
+        if returned.len() != count {
+            return Err("NeuroLink did not return every selected model. Check the references and retry.".into());
+        }
+        Ok(text)
+    }).await.map_err(|error| format!("Model comparison worker failed: {error}"))?
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct ModelSearchPreferences {
+    capability: Option<String>,
+    use_case: Option<String>,
+    max_cost: Option<f64>,
+    min_context: Option<u64>,
+    max_context: Option<u64>,
+    performance: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct ModelRecommendationPreferences {
+    use_case: Option<String>,
+    cost_effective: bool,
+    high_quality: bool,
+    prefer_local: bool,
+    vision: bool,
+    function_calling: bool,
+    exclude_providers: Vec<String>,
+}
+
+fn model_use_case(value: &str, conversation: bool) -> Result<(), String> {
+    if matches!(value, "coding" | "creative" | "analysis" | "reasoning" | "translation" | "summarization") ||
+        (conversation && value == "conversation") { return Ok(()); }
+    Err("Choose a verified model-ranking use case".into())
+}
+
+fn model_search_args(preferences: &ModelSearchPreferences) -> Result<Vec<String>, String> {
+    let mut args = vec!["models".into(), "search".into()];
+    if let Some(value) = &preferences.capability {
+        if !matches!(value.as_str(), "vision" | "function" | "code" | "reasoning" | "multimodal" | "streaming" | "json") {
+            return Err("Choose a verified model-ranking capability".into());
+        }
+        args.push(value.clone());
+    }
+    if let Some(value) = &preferences.use_case {
+        model_use_case(value, false)?;
+        args.extend(["--use-case".into(), value.clone()]);
+    }
+    if let Some(value) = preferences.max_cost {
+        if !value.is_finite() || value <= 0.0 {
+            return Err("Ranking cost thresholds must be positive finite numbers".into());
+        }
+        args.extend(["--max-cost".into(), value.to_string()]);
+    }
+    for (flag, value) in [("--min-context", preferences.min_context), ("--max-context", preferences.max_context)] {
+        if let Some(value) = value {
+            if value == 0 || value > 9_007_199_254_740_991 {
+                return Err("Ranking context sizes must be positive, exactly representable whole tokens".into());
+            }
+            args.extend([flag.into(), value.to_string()]);
+        }
+    }
+    if let Some(value) = &preferences.performance {
+        if !matches!(value.as_str(), "fast" | "medium" | "slow" | "high" | "low") {
+            return Err("Choose a verified model-ranking performance preference".into());
+        }
+        args.extend(["--performance".into(), value.clone()]);
+    }
+    args.extend(["--format".into(), "json".into(), "--quiet".into()]);
+    Ok(args)
+}
+
+fn model_recommendation_args(preferences: &ModelRecommendationPreferences) -> Result<Vec<String>, String> {
+    let mut args = vec!["models".into(), "best".into()];
+    if let Some(value) = &preferences.use_case {
+        model_use_case(value, true)?;
+        args.push(format!("--{value}"));
+    }
+    for (enabled, flag) in [
+        (preferences.cost_effective, "--cost-effective"), (preferences.high_quality, "--high-quality"),
+        (preferences.prefer_local, "--prefer-local"), (preferences.vision, "--require-vision"),
+        (preferences.function_calling, "--require-function-calling"),
+    ] {
+        if enabled { args.push(flag.into()); }
+    }
+    if !preferences.exclude_providers.is_empty() {
+        args.push("--exclude-providers".into());
+        for provider in &preferences.exclude_providers {
+            args.push(model_reference(provider)
+                .map_err(|_| "Choose provider identifiers without option prefixes or control characters".to_string())?);
+        }
+    }
+    args.extend(["--format".into(), "json".into(), "--quiet".into()]);
+    Ok(args)
+}
+
+#[tauri::command]
+async fn search_models(request: RunRequest, preferences: ModelSearchPreferences) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_model_registry_json(request, model_search_args(&preferences)?, "Model search")
+    }).await.map_err(|error| format!("Model search worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn recommend_model(request: RunRequest, preferences: ModelRecommendationPreferences) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_model_registry_json(request, model_recommendation_args(&preferences)?, "Model recommendation")
+    }).await.map_err(|error| format!("Model recommendation worker failed: {error}"))?
+}
+
+fn read_model_registry_json(request: RunRequest, args: Vec<String>, operation: &str) -> Result<String, String> {
+    let version_request = RunRequest {
+        executable: request.executable.clone(), args: vec!["--version".into()],
+        cwd: request.cwd.clone(), distro: request.distro.clone(),
+        installation: request.installation.clone(),
+    };
+    let (_, mut version_command) = build_command(&version_request)?;
+    let version = version_command.output()
+        .map_err(|error| format!("Unable to verify model registry version: {error}"))?;
+    if !version.status.success() {
+        return Err(format!("Model registry version check failed with exit status {}", version.status));
+    }
+    let version = String::from_utf8(version.stdout)
+        .map_err(|_| "Model registry version returned invalid UTF-8".to_string())?;
+    if !matches!(version.trim(), "13.20.6" | "v13.20.6") {
+        return Err("Model registry operations are verified for NeuroLink 13.20.6 only".to_string());
+    }
+    let request = RunRequest { args, ..request };
     let (_, mut command) = build_command(&request)?;
-    let output = command.output().map_err(|error| format!("Unable to start account discovery: {error}"))?;
+    let output = command.output()
+        .map_err(|error| format!("Unable to start {operation}: {error}"))?;
     if !output.status.success() {
-        return Err(format!("Account discovery failed with exit status {}", output.status));
+        return Err(format!("{operation} failed with exit status {}", output.status));
     }
-    let entries: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout)
-        .map_err(|_| "Unrecognized account list from NeuroLink".to_string())?;
-    let mut accounts = Vec::new();
-    for entry in entries {
-        let key = entry.get("key").and_then(|v| v.as_str()).ok_or("Unrecognized account entry")?;
-        let provider = entry.get("provider").and_then(|v| v.as_str()).ok_or("Unrecognized account entry")?;
-        let status = entry.get("tokenStatus").and_then(|v| v.as_str()).ok_or("Unrecognized account entry")?;
-        let label = match entry.get("label") {
-            None | Some(serde_json::Value::Null) => None,
-            Some(value) => Some(value.as_str().ok_or("Unrecognized account entry")?),
-        };
-        accounts.push(serde_json::json!({"key": key, "provider": provider, "label": label, "tokenStatus": status}));
-    }
-    serde_json::to_string(&accounts).map_err(|_| "Unable to serialize account list".to_string())
+    String::from_utf8(output.stdout)
+        .map_err(|_| format!("{operation} returned invalid UTF-8"))
 }
 
 #[tauri::command]
 async fn run_cli(app: tauri::AppHandle, state: State<'_, ProcessState>, request: RunRequest, session_id: String) -> Result<serde_json::Value, String> {
     uuid::Uuid::parse_str(&session_id).map_err(|_| "Invalid process session ID".to_string())?;
-    let (_, mut command) = build_command(&request)?;
     let event_name = format!("neurolink-output-{session_id}");
-    let mut result = start_cli_with_result(
-        &state,
-        &mut command,
-        session_id,
-        move |stream, text| {
-            app.emit(&event_name, serde_json::json!({"stream":stream,"text":text}))
-                .map_err(|error| error.to_string())
-        },
-    )?;
+    run_cli_prepared(&state, session_id, move || build_command(&request), move |stream, text| {
+        app.emit(&event_name, serde_json::json!({"stream":stream,"text":text}))
+            .map_err(|error| error.to_string())
+    }).await
+}
+
+async fn run_cli_prepared(
+    state: &ProcessState,
+    session_id: String,
+    prepare: impl FnOnce() -> Result<(String, Command), String> + Send + 'static,
+    on_output: impl Fn(&str, &str) -> Result<(), String> + Send + Sync + 'static,
+) -> Result<serde_json::Value, String> {
+    let reservation = reserve_cli_session(state, &session_id)?;
+    let prepared = tauri::async_runtime::spawn_blocking(prepare)
+        .await.map_err(|_| "CLI command worker failed".to_string()).and_then(|result| result);
+    let mut result = {
+        let phase = reservation.phase.clone();
+        let mut gate = phase.lock().map_err(|_| "Process state unavailable")?;
+        if matches!(*gate, SessionPhase::Preparing { cancelled: true }) {
+            return Ok(serde_json::json!({"cancelled":true,"exitCode":null,"error":null}));
+        }
+        let (_, mut command) = prepared?;
+        let (sender, result) = tauri::async_runtime::channel(1);
+        let completion_phase = phase.clone();
+        start_cli_process(state, &mut command, session_id, on_output, move |result| {
+            let _gate = completion_phase.lock().unwrap();
+            drop(reservation);
+            let _ = sender.blocking_send(result);
+        })?;
+        *gate = SessionPhase::Running;
+        result
+    };
     result.recv().await.ok_or_else(|| "Process completion unavailable".to_string())
 }
 
+#[cfg(test)]
 fn start_cli_with_result(
     state: &ProcessState,
     command: &mut Command,
@@ -588,13 +908,19 @@ fn start_cli_process(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = command.spawn().map_err(|error| {
-        format!("Unable to start NeuroLink: {error}")
-    })?;
+    #[cfg(windows)]
+    let (mut child, job) = windows_process::spawn_contained(command)
+        .map_err(|error| format!("Unable to start NeuroLink: {error}"))?;
+    #[cfg(not(windows))]
+    let mut child = command.spawn().map_err(|error| format!("Unable to start NeuroLink: {error}"))?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let stdin = child.stdin.take();
-    state.children.lock().unwrap().insert(session_id.clone(), child);
+    state.children.lock().unwrap().insert(session_id.clone(), RunningProcess {
+        child,
+        #[cfg(windows)]
+        job: Some(job),
+    });
     if let Some(stdin) = stdin {
         state.stdin.lock().unwrap().insert(session_id.clone(), Arc::new(Mutex::new(stdin)));
     }
@@ -620,13 +946,34 @@ fn start_cli_process(
                 Err("Process stderr unavailable".to_string())
             }
         });
-        let status = loop {
-            let result = children.lock().unwrap().get_mut(&id).map(|child| child.try_wait());
+        let (status, cleanup_error) = loop {
+            let mut children = children.lock().unwrap();
+            let result = children.get_mut(&id).map(|process| process.child.try_wait());
+            #[cfg(windows)]
+            let cleanup_error = if matches!(&result, Some(Ok(None))) {
+                None
+            } else if let Some(process) = children.get_mut(&id) {
+                let job = process.job.take();
+                let already_cancelled = cancelled.lock().unwrap().contains(&id);
+                let error = if already_cancelled {
+                    None
+                } else {
+                    job.as_ref().and_then(|job| job.terminate(1).err())
+                        .map(|error| format!("Unable to terminate process tree after root exit: {error}"))
+                };
+                drop(job);
+                error
+            } else {
+                None
+            };
+            #[cfg(not(windows))]
+            let cleanup_error: Option<String> = None;
+            drop(children);
             match result {
-                Some(Ok(Some(status))) => break Ok(status.code()),
+                Some(Ok(Some(status))) => break (Ok(status.code()), cleanup_error),
                 Some(Ok(None)) => std::thread::sleep(std::time::Duration::from_millis(25)),
-                Some(Err(error)) => break Err(format!("Unable to wait for process: {error}")),
-                None => break Err("Process state disappeared".to_string()),
+                Some(Err(error)) => break (Err(format!("Unable to wait for process: {error}")), cleanup_error),
+                None => break (Err("Process state disappeared".to_string()), cleanup_error),
             }
         };
         let output_errors: Vec<String> = [("stdout", stdout_thread.join()), ("stderr", stderr_thread.join())]
@@ -644,6 +991,7 @@ fn start_cli_process(
             Ok(code) => (code, Vec::new()),
             Err(message) => (None, vec![message]),
         };
+        errors.extend(cleanup_error);
         errors.extend(output_errors);
         let error = if errors.is_empty() { None } else { Some(redact(&errors.join("; "))) };
         on_finished(serde_json::json!({
@@ -696,10 +1044,39 @@ fn cancel_cli(state: State<'_, ProcessState>, session_id: String) -> Result<bool
 }
 
 fn cancel_cli_process(state: &ProcessState, session_id: &str) -> Result<bool, String> {
+    let phase = state.sessions.lock().map_err(|_| "Process state unavailable")?
+        .get(session_id).cloned();
+    if let Some(phase) = phase {
+        let mut gate = phase.lock().map_err(|_| "Process state unavailable")?;
+        let still_current = state.sessions.lock().map_err(|_| "Process state unavailable")?
+            .get(session_id).is_some_and(|current| Arc::ptr_eq(current, &phase));
+        if !still_current { return Ok(false); }
+        match &mut *gate {
+            SessionPhase::Preparing { cancelled } => {
+                *cancelled = true;
+                return Ok(true);
+            }
+            SessionPhase::Running => return cancel_running_cli_process(state, session_id),
+        }
+    }
+    cancel_running_cli_process(state, session_id)
+}
+
+fn cancel_running_cli_process(state: &ProcessState, session_id: &str) -> Result<bool, String> {
     let mut children = state.children.lock().map_err(|_| "Process state unavailable")?;
-    if let Some(child) = children.get_mut(session_id) {
-        child.kill().map_err(|error| format!("Unable to cancel process: {error}"))?;
-        state.cancelled.lock().map_err(|_| "Process state unavailable")?.insert(session_id.to_string());
+    if let Some(process) = children.get_mut(session_id) {
+        let mut cancelled = state.cancelled.lock().map_err(|_| "Process state unavailable")?;
+        if cancelled.contains(session_id) {
+            return Ok(true);
+        }
+        #[cfg(windows)]
+        {
+            let Some(job) = process.job.as_ref() else { return Ok(false); };
+            job.terminate(1).map_err(|error| format!("Unable to cancel process tree: {error}"))?;
+        }
+        #[cfg(not(windows))]
+        process.child.kill().map_err(|error| format!("Unable to cancel process: {error}"))?;
+        cancelled.insert(session_id.to_string());
         state.stdin.lock().unwrap().remove(session_id);
         Ok(true)
     } else {
@@ -750,16 +1127,20 @@ pub fn run() {
         }
     }
     tauri::Builder::default()
-        .manage(ProcessState {
-            children: Arc::new(Mutex::new(HashMap::new())),
-            stdin: Arc::new(Mutex::new(HashMap::new())),
-            cancelled: Arc::new(Mutex::new(HashSet::new())),
-        })
+        .manage(ProcessState::default())
         .invoke_handler(tauri::generate_handler![
+            inspect_installation,
+            verify_execution_installation,
+            provider_catalog_ipc::discover_provider_catalog,
+            account_store_ipc::inspect_account_store,
             discover_cli,
             discover_providers,
             discover_models,
-            discover_accounts,
+            discover_model_statistics,
+            resolve_model,
+            compare_models,
+            search_models,
+            recommend_model,
             run_cli,
             cancel_cli,
             send_cli_input,
@@ -786,19 +1167,495 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(windows)]
+    fn provider_catalogue_missing_candidate_is_private_and_async() {
+        let request = super::installation_discovery::Selection {
+            runtime: super::installation_discovery::Runtime::WindowsNative,
+            node: "C:\\private-provider-candidate\\node.exe".into(),
+            package: "C:\\private-provider-candidate\\package".into(),
+        };
+        let error = tauri::async_runtime::block_on(
+            super::provider_catalog_ipc::discover_provider_catalog(request),
+        ).unwrap_err();
+        assert_eq!(error, "Selected Node was not found");
+        assert!(!error.contains("private-provider-candidate"));
+    }
+
     use super::{
         build_command, build_npm_command, cancel_cli_process, command_output,
         decode_wsl_distributions, discover_cli, inspect_version, redact,
         read_cli_stream, send_cli_input_to, start_cli_process, start_cli_with_result, validate_config_content, write_native_config_checked, ProcessState,
         RunRequest,
     };
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     use std::io::Write;
     use std::process::Command;
     use std::sync::{mpsc, Arc, Barrier, Mutex};
     use std::time::Duration;
 
     const TEST_KEY: &str = concat!("sk-", "abcdefghijklmnopqrst");
+
+    #[test]
+    fn selected_execution_context_is_typed_and_rejects_conflicting_override() {
+        use super::installation_discovery::{Installation, Runtime};
+        let selected = Installation {
+            runtime: if cfg!(windows) { Runtime::WindowsNative } else { Runtime::LinuxNative },
+            node: "fixture-private-node".into(), package: "fixture-private-package".into(),
+            entry: "fixture-private-entry".into(), name: "@juspay/neurolink".into(),
+            version: "13.20.6".into(),
+        };
+        let request = RunRequest {
+            executable: Some("fixture-private-override".into()), args: vec![], cwd: None,
+            distro: None, installation: Some(selected.clone()),
+        };
+        let error = super::build_command(&request).unwrap_err();
+        assert_eq!(error, "Selected installation cannot be combined with an executable override");
+        assert!(!error.contains("fixture-private"));
+        assert!(tauri::async_runtime::block_on(super::verify_execution_installation(selected)).is_err());
+    }
+
+    #[test]
+    fn selected_execution_verifies_and_retains_entry_for_all_forced_arguments() {
+        const MODE: &str = "NEUROLINK_SELECTED_FIXTURE_MODE";
+        const ROOT: &str = "NEUROLINK_SELECTED_FIXTURE_ROOT";
+        let mode = std::env::var(MODE).unwrap_or_default();
+        if mode == "worker" {
+            for name in ["NODE_OPTIONS", "NODE_PATH", "NODE_V8_COVERAGE", "NODE_COMPILE_CACHE",
+                "NODE_REDIRECT_WARNINGS", "SYNTHETIC_PROVIDER_KEY"] {
+                assert!(std::env::var_os(name).is_none(), "{name} leaked into fixture");
+            }
+            selected_execution_fixture_body();
+            return;
+        }
+        if mode == "driver" {
+            let root = std::path::PathBuf::from(std::env::var_os(ROOT).unwrap());
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", "tests::selected_execution_verifies_and_retains_entry_for_all_forced_arguments", "--nocapture"])
+                .env_clear().env(MODE, "worker").env(ROOT, &root).current_dir(&root);
+            for name in ["PATH", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC"] {
+                if let Some(value) = std::env::var_os(name) { child.env(name, value); }
+            }
+            for name in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
+                child.env(name, &root);
+            }
+            let output = child.output().unwrap();
+            assert!(output.status.success(), "fixture worker failed; retained {root:?}: {}", String::from_utf8_lossy(&output.stderr));
+            for name in ["preload-ran", "coverage", "cache", "warnings"] {
+                assert!(!root.join(name).exists(), "inherited Node setting affected fixture: {name}");
+            }
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("nl hermetic selected {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let preload = root.join("preload.cjs");
+        std::fs::write(&preload, "require('node:fs').writeFileSync(process.env.NEUROLINK_PRELOAD_MARKER,'unexpected')").unwrap();
+        let mut driver = Command::new(std::env::current_exe().unwrap());
+        driver.args(["--exact", "tests::selected_execution_verifies_and_retains_entry_for_all_forced_arguments", "--nocapture"])
+            .env_clear().env(MODE, "driver").env(ROOT, &root).current_dir(&root)
+            .env("NODE_OPTIONS", format!("--require \"{}\"", preload.display()))
+            .env("NODE_PATH", root.join("hostile-module-path"))
+            .env("NODE_V8_COVERAGE", root.join("coverage"))
+            .env("NODE_COMPILE_CACHE", root.join("cache"))
+            .env("NODE_REDIRECT_WARNINGS", root.join("warnings"))
+            .env("NEUROLINK_PRELOAD_MARKER", root.join("preload-ran"))
+            .env("SYNTHETIC_PROVIDER_KEY", "synthetic-only");
+        for name in ["PATH", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC"] {
+            if let Some(value) = std::env::var_os(name) { driver.env(name, value); }
+        }
+        for name in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
+            driver.env(name, &root);
+        }
+        let output = driver.output().unwrap();
+        assert!(output.status.success(), "fixture driver failed; retained {root:?}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "unexpected fixture artifacts; retained {root:?}");
+        std::fs::remove_file(preload).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    fn selected_execution_fixture_body() {
+        use super::installation_discovery::{Outcome, Runtime, Selection};
+        let root = std::env::temp_dir().join(format!("nl selected fixture {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let entry = root.join("cli fixture.js");
+        let manifest = root.join("package.json");
+        let log = root.join("calls.jsonl");
+        std::fs::write(&entry, r#"const fs=require('node:fs');const a=process.argv.slice(2);fs.appendFileSync('calls.jsonl',JSON.stringify(a)+'\n');if(a[0]==='--version')process.stdout.write('13.20.6');else if(a[0]==='auth')process.stdout.write('[]');else if(a[1]==='compare')process.stdout.write('{"models":[{}]}');else process.stdout.write('{}');"#).unwrap();
+        std::fs::write(&manifest, r#"{"name":"@juspay/neurolink","version":"13.20.6","bin":"cli fixture.js"}"#).unwrap();
+        let node = Command::new("node").env_remove("NODE_OPTIONS").env_remove("NODE_PATH")
+            .env_remove("NODE_V8_COVERAGE").env_remove("NODE_COMPILE_CACHE").env_remove("NODE_REDIRECT_WARNINGS")
+            .args(["-p", "process.execPath"]).output().unwrap();
+        assert!(node.status.success());
+        let selection = Selection {
+            runtime: if cfg!(windows) { Runtime::WindowsNative } else { Runtime::LinuxNative },
+            node: String::from_utf8(node.stdout).unwrap().trim().into(),
+            package: root.to_string_lossy().into_owned(),
+        };
+        let Outcome::Found(found) = tauri::async_runtime::block_on(super::inspect_installation(selection)) else {
+            panic!("inspection failed; retained {root:?}");
+        };
+        assert_eq!(tauri::async_runtime::block_on(super::verify_execution_installation(found.clone())).unwrap(), found);
+        assert!(!log.exists(), "verification must not execute CLI");
+        let mut json = serde_json::to_value(&found).unwrap();
+        json["status"] = "found".into();
+        assert!(serde_json::from_value::<super::installation_discovery::Installation>(json).is_err());
+        let request = || RunRequest {
+            executable: None, args: vec!["caller ignored".into()], cwd: Some(root.to_string_lossy().into_owned()),
+            distro: None, installation: Some(found.clone()),
+        };
+        let mut mismatch = request();
+        mismatch.distro = Some("fixture-private".into());
+        assert_eq!(super::build_command(&mismatch).unwrap_err(), "Selected installation runtime does not match the request");
+        let mut generic = request();
+        generic.args = vec!["space value".into(), "$(fixture);&".into()];
+        let (_, mut command) = super::build_command(&generic).unwrap();
+        assert_eq!(command.get_program().to_string_lossy(), found.node);
+        let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, [found.entry.as_str(), "space value", "$(fixture);&"]);
+        assert!(command.status().unwrap().success());
+        assert!(tauri::async_runtime::block_on(super::discover_cli(request())).is_ok());
+        assert!(tauri::async_runtime::block_on(super::discover_providers(request())).is_ok());
+        assert!(tauri::async_runtime::block_on(super::discover_models(request())).is_ok());
+        assert!(tauri::async_runtime::block_on(super::discover_model_statistics(request())).is_ok());
+        assert!(tauri::async_runtime::block_on(super::resolve_model(request(), "alias with spaces".into())).is_ok());
+        assert!(tauri::async_runtime::block_on(super::compare_models(request(), vec!["alias with spaces".into()])).is_ok());
+        assert!(tauri::async_runtime::block_on(super::search_models(request(), super::ModelSearchPreferences::default())).is_ok());
+        assert!(tauri::async_runtime::block_on(super::recommend_model(request(), super::ModelRecommendationPreferences::default())).is_ok());
+        let calls: Vec<serde_json::Value> = std::fs::read_to_string(&log).unwrap().lines()
+            .map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(calls, vec![
+            serde_json::json!(["space value", "$(fixture);&"]),
+            serde_json::json!(["caller ignored", "--help"]),
+            serde_json::json!(["setup", "--list"]),
+            serde_json::json!(["models", "list", "--format", "json"]),
+            serde_json::json!(["--version"]),
+            serde_json::json!(["models", "stats", "--format", "json"]),
+            serde_json::json!(["--version"]),
+            serde_json::json!(["models", "resolve", "alias with spaces", "--format", "json"]),
+            serde_json::json!(["--version"]),
+            serde_json::json!(["models", "compare", "alias with spaces", "--format", "json"]),
+            serde_json::json!(["--version"]),
+            serde_json::json!(["models", "search", "--format", "json", "--quiet"]),
+            serde_json::json!(["--version"]),
+            serde_json::json!(["models", "best", "--format", "json", "--quiet"]),
+        ]);
+        for field in ["node", "package", "entry", "name", "version"] {
+            let mut changed = found.clone();
+            match field {
+                "node" => changed.node.push_str("fixture-private"),
+                "package" => changed.package.push_str("fixture-private"),
+                "entry" => changed.entry.push_str("fixture-private"),
+                "name" => changed.name.push_str("fixture-private"),
+                _ => changed.version = "99.0.0".into(),
+            }
+            let mut invalid = request();
+            invalid.installation = Some(changed);
+            assert_eq!(super::build_command(&invalid).unwrap_err(), "Selected installation is unavailable or has changed");
+        }
+        std::fs::write(&manifest, "{fixture-private").unwrap();
+        assert_eq!(super::build_command(&request()).unwrap_err(), "Selected installation is unavailable or has changed");
+        std::fs::remove_file(&manifest).unwrap();
+        assert_eq!(super::build_command(&request()).unwrap_err(), "Selected installation is unavailable or has changed");
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), calls.len());
+        std::fs::remove_file(log).unwrap();
+        std::fs::remove_file(entry).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn installation_candidate_inspection_returns_scoped_metadata_without_running_cli() {
+        use super::installation_discovery::{Outcome, Runtime, Selection};
+        let root = std::env::temp_dir().join(format!("nl candidate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let package = root.join("package with spaces");
+        std::fs::create_dir(&package).unwrap();
+        std::fs::write(package.join("cli.js"), b"throw Error('CLI must not run')").unwrap();
+        std::fs::write(package.join("package.json"),
+            br#"{"name":"@juspay/neurolink","version":"99.0.0","bin":{"neurolink":"cli.js"}}"#).unwrap();
+        let node = Command::new("node").env_remove("NODE_OPTIONS").env_remove("NODE_PATH")
+            .env_remove("NODE_V8_COVERAGE").env_remove("NODE_COMPILE_CACHE").env_remove("NODE_REDIRECT_WARNINGS")
+            .args(["-p", "process.execPath"]).output().unwrap();
+        assert!(node.status.success());
+        let selection = Selection {
+            runtime: if cfg!(windows) { Runtime::WindowsNative } else { Runtime::LinuxNative },
+            node: String::from_utf8(node.stdout).unwrap().trim().into(),
+            package: package.to_string_lossy().into_owned(),
+        };
+        let read = |value| tauri::async_runtime::block_on(super::inspect_installation(value));
+        let Outcome::Found(found) = read(selection.clone()) else { panic!("candidate not found; retained {root:?}") };
+        assert_eq!(found.runtime, selection.runtime);
+        assert_eq!((found.name.as_str(), found.version.as_str()), ("@juspay/neurolink", "99.0.0"));
+        assert_eq!(std::fs::canonicalize(&found.node).unwrap(), std::fs::canonicalize(&selection.node).unwrap());
+        assert_eq!(std::fs::canonicalize(&found.package).unwrap(), std::fs::canonicalize(&package).unwrap());
+        assert_eq!(std::fs::canonicalize(&found.entry).unwrap(), std::fs::canonicalize(package.join("cli.js")).unwrap());
+        assert_eq!(serde_json::to_value(Outcome::Found(found)).unwrap()["status"], "found");
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::installation_candidate_inherited_environment_fixture", "--nocapture"])
+            .env("NEUROLINK_CANDIDATE_SELECTION", serde_json::to_string(&selection).unwrap())
+            .env("NODE_V8_COVERAGE", root.join("coverage"))
+            .env("NODE_COMPILE_CACHE", root.join("compile-cache"))
+            .env("NODE_REDIRECT_WARNINGS", root.join("warnings"))
+            .output().unwrap();
+        assert!(child.status.success(), "Inherited Node side effects; retained {root:?}: {}", String::from_utf8_lossy(&child.stderr));
+        for manifest in [
+            b"{fixture-private".as_slice(),
+            br#"{"name":"other","version":"1","bin":"cli.js"}"#.as_slice(),
+            br#"{"name":"@juspay/neurolink","version":"1","bin":"../outside.js"}"#.as_slice(),
+        ] {
+            std::fs::write(package.join("package.json"), manifest).unwrap();
+            let result = read(selection.clone());
+            assert!(matches!(result, Outcome::Error { .. }));
+            assert!(!serde_json::to_string(&result).unwrap().contains("fixture-private"));
+        }
+        std::fs::remove_file(package.join("package.json")).unwrap();
+        assert!(matches!(read(selection.clone()), Outcome::Missing { .. }));
+        let mut relative = selection;
+        relative.node = "node".into();
+        assert!(matches!(read(relative), Outcome::Error { .. }));
+        std::fs::remove_file(package.join("cli.js")).unwrap();
+        std::fs::remove_dir(package).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn installation_candidate_inherited_environment_fixture() {
+        let Ok(selection) = std::env::var("NEUROLINK_CANDIDATE_SELECTION") else { return };
+        let selection: super::installation_discovery::Selection = serde_json::from_str(&selection).unwrap();
+        let root = std::path::Path::new(&selection.package).parent().unwrap().to_owned();
+        assert!(matches!(tauri::async_runtime::block_on(super::inspect_installation(selection)),
+            super::installation_discovery::Outcome::Found(_)));
+        for name in ["coverage", "compile-cache", "warnings"] {
+            assert!(!root.join(name).exists(), "Read-only inspection wrote {name}");
+        }
+    }
+
+    #[test]
+    fn installation_candidate_request_rejects_unknown_arguments_and_private_probe_errors() {
+        use super::installation_discovery::{Outcome, Runtime, Selection};
+        assert!(serde_json::from_value::<Selection>(serde_json::json!({
+            "runtime":{"kind":"windows_native"}, "node":"C:\\node.exe",
+            "package":"C:\\package", "args":["--fixture"]
+        })).is_err());
+        for script in [
+            "process.stdout.write('fixture-private');process.exit(7)",
+            "process.stdout.write(Buffer.from([255]))",
+            "process.stdout.write(JSON.stringify({status:'error',message:'fixture-private'}))",
+        ] {
+            let output = Command::new("node").env_remove("NODE_OPTIONS").env_remove("NODE_PATH")
+                .env_remove("NODE_V8_COVERAGE").env_remove("NODE_COMPILE_CACHE").env_remove("NODE_REDIRECT_WARNINGS")
+                .args(["-e", script]).output();
+            let result = super::installation_discovery::interpret(&Runtime::LinuxNative, output);
+            assert!(matches!(result, Outcome::Error { .. }));
+            assert!(!serde_json::to_string(&result).unwrap().contains("fixture-private"));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn installation_candidate_wsl_uses_selected_posix_arguments_and_refuses_other_host() {
+        use super::installation_discovery::{Outcome, Runtime, Selection};
+        let mut selection = Selection {
+            runtime: Runtime::Wsl { distribution: "Ubuntu test".into() },
+            node: "/usr/bin/node".into(), package: "/tmp/package with spaces".into(),
+        };
+        let command = super::installation_discovery::build_command(&selection).unwrap();
+        let args: Vec<_> = command.get_args().map(|v| v.to_string_lossy().into_owned()).collect();
+        assert_eq!(&args[..7], ["--distribution", "Ubuntu test", "--exec", "/usr/bin/env",
+            "-i", "/usr/bin/node", "-e"]);
+        assert_eq!(&args[8..], ["/usr/bin/node", "/tmp/package with spaces", "linux"]);
+        selection.runtime = Runtime::LinuxNative;
+        assert!(matches!(tauri::async_runtime::block_on(super::inspect_installation(selection)), Outcome::Unsupported { .. }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opt-in: existing Ubuntu-24.04 Node, exclusive /tmp fixture, no SDK invocation"]
+    fn installation_candidate_live_wsl_inspection() {
+        use super::installation_discovery::{Outcome, Runtime, Selection};
+        const FIXTURE: &str = r#"
+const fs=require('node:fs'),path=require('node:path')
+const [action,root]=process.argv.slice(1)
+if(!/^\/tmp\/nl-wsl-discovery-[0-9a-f-]{36}$/.test(root))throw Error('invalid fixture')
+const dirs=['valid package','valid package/bin','missing package','malformed package','escape package','outside']
+const manifest=bin=>JSON.stringify({name:'@juspay/neurolink',version:'13.20.6',bin:{neurolink:bin}})
+const files=[['valid package/package.json',manifest('bin/cli.js')],['valid package/bin/cli.js','synthetic; not executed'],
+['malformed package/package.json','{invalid'],['escape package/package.json',manifest('bin/cli.js')],['outside/cli.js','synthetic outside entry']]
+const trees=[['',['escape package','malformed package','missing package','outside','valid package']],
+['valid package',['bin','package.json']],['valid package/bin',['cli.js']],['missing package',[]],
+['malformed package',['package.json']],['escape package',['bin','package.json']],['outside',['cli.js']]]
+const full=name=>path.join(root,name)
+if(action==='create'){
+fs.mkdirSync(root,{mode:0o700})
+for(const dir of dirs)fs.mkdirSync(full(dir),{mode:0o700})
+for(const [file,contents]of files)fs.writeFileSync(full(file),contents,{flag:'wx',mode:0o600})
+fs.symlinkSync('../outside',full('escape package/bin'))
+}else if(action==='cleanup'){
+for(const [dir,names]of trees)if(!fs.lstatSync(full(dir)).isDirectory()||
+JSON.stringify(fs.readdirSync(full(dir)).sort())!==JSON.stringify(names.slice().sort()))throw Error('fixture tree changed')
+for(const [file,contents]of files)if(!fs.lstatSync(full(file)).isFile()||
+!fs.readFileSync(full(file)).equals(Buffer.from(contents)))throw Error('fixture bytes changed')
+if(!fs.lstatSync(full('escape package/bin')).isSymbolicLink()||
+fs.readlinkSync(full('escape package/bin'))!=='../outside')throw Error('fixture link changed')
+for(const [file]of files)fs.unlinkSync(full(file))
+fs.unlinkSync(full('escape package/bin'))
+for(const dir of dirs.slice().reverse())fs.rmdirSync(full(dir))
+fs.rmdirSync(root)
+}else throw Error('invalid action')
+"#;
+        let root = format!("/tmp/nl-wsl-discovery-{}", uuid::Uuid::new_v4());
+        eprintln!("Exclusive WSL fixture, retained on failure: {root}");
+        let fixture = |action: &str| Command::new("wsl.exe")
+            .env_remove("NODE_OPTIONS").env_remove("NODE_PATH")
+            .args(["--distribution", "Ubuntu-24.04", "--exec", "/usr/bin/env",
+                "-i", "/usr/bin/node", "-e", FIXTURE, action, &root])
+            .output().unwrap();
+        assert!(fixture("create").status.success(), "WSL fixture creation failed; retained {root}");
+        let selection = |name: &str| Selection {
+            runtime: Runtime::Wsl { distribution: "Ubuntu-24.04".into() },
+            node: "/usr/bin/node".into(), package: format!("{root}/{name}"),
+        };
+        let read = |value| tauri::async_runtime::block_on(super::inspect_installation(value));
+        let Outcome::Found(found) = read(selection("valid package")) else { panic!("WSL candidate failed; retained {root}") };
+        assert_eq!(found.runtime, selection("valid package").runtime);
+        assert_eq!(found.node, "/usr/bin/node");
+        assert_eq!(found.package, format!("{root}/valid package"));
+        assert_eq!(found.entry, format!("{root}/valid package/bin/cli.js"));
+        assert_eq!(found.version, "13.20.6");
+        assert!(matches!(read(selection("missing package")), Outcome::Missing { .. }));
+        assert!(matches!(read(selection("malformed package")), Outcome::Error { .. }));
+        assert!(matches!(read(selection("escape package")), Outcome::Error { .. }));
+        assert!(fixture("cleanup").status.success(), "WSL fixture cleanup failed; retained {root}");
+        eprintln!("WSL fixture verified and removed: {root}");
+    }
+
+    #[test]
+    fn model_statistics_uses_selected_context_and_refuses_unverified_versions() {
+        let directory = std::env::temp_dir()
+            .join(format!("neurolink statistics fixture {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let executable = directory.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests").join("fixtures").join("model-statistics-cli.rs");
+        let compiled = Command::new("rustc").arg(source).arg("-o").arg(&executable).output().unwrap();
+        assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+        let request = || RunRequest {
+            executable: Some(executable.to_string_lossy().into_owned()),
+            args: vec!["unused".into()],
+            cwd: Some(directory.to_string_lossy().into_owned()),
+            distro: None,
+            installation: None,
+        };
+        let read = || tauri::async_runtime::block_on(super::discover_model_statistics(request()));
+        let resolve = |model: &str| tauri::async_runtime::block_on(super::resolve_model(request(), model.into()));
+        let compare = |models: &[&str]| tauri::async_runtime::block_on(super::compare_models(request(), models.iter().map(|model| (*model).into()).collect()));
+        let search = || tauri::async_runtime::block_on(super::search_models(request(), serde_json::from_value(serde_json::json!({
+            "capability": "streaming", "useCase": "coding", "maxCost": 0.01,
+            "minContext": 4096, "maxContext": 128000, "performance": "fast"
+        })).unwrap()));
+        let best = || tauri::async_runtime::block_on(super::recommend_model(request(), serde_json::from_value(serde_json::json!({
+            "useCase": "coding", "costEffective": true, "highQuality": true, "preferLocal": true,
+            "vision": true, "functionCalling": true, "excludeProviders": ["fixture-provider"]
+        })).unwrap()));
+        assert!(compare(&[]).unwrap_err().contains("Add at least one"));
+        for invalid in ["", "--fixture", "fixture\ncontrol"] {
+            assert!(resolve(invalid).unwrap_err().contains("Enter a model"));
+            assert!(compare(&[invalid]).unwrap_err().contains("Enter a model"));
+        }
+        let statistics = r#"{"total":0,"providers":0,"deprecated":0,"byProvider":{},"byCategory":{},"capabilities":{},"pricing":{"average":null,"min":null,"max":null,"free":0}}"#;
+        std::fs::write(directory.join("version.txt"), "13.20.6\n").unwrap();
+        std::fs::write(directory.join("statistics.json"), statistics).unwrap();
+        std::fs::write(directory.join("model.json"), r#"{"id":"fixture-resolved"}"#).unwrap();
+        let comparison = r#"{"models":[{"id":"fixture"},{"id":"fixture-two"}]}"#;
+        std::fs::write(directory.join("comparison.json"), comparison).unwrap();
+        std::fs::write(directory.join("search.json"), "[]").unwrap();
+        std::fs::write(directory.join("best.json"), r#"{"score":174}"#).unwrap();
+        assert_eq!(search().unwrap(), "[]");
+        assert_eq!(best().unwrap(), r#"{"score":174}"#);
+        std::fs::remove_file(directory.join("search-called")).unwrap();
+        std::fs::remove_file(directory.join("best-called")).unwrap();
+        assert_eq!(compare(&["  fixture alias with spaces  ", "fixture-two"]).unwrap(), comparison);
+        assert_eq!(std::fs::read_to_string(directory.join("comparison-called")).unwrap(), "fixture alias with spaces\nfixture-two");
+        std::fs::remove_file(directory.join("comparison-called")).unwrap();
+        std::fs::write(directory.join("partial-comparison"), "fixture").unwrap();
+        assert!(compare(&["fixture alias with spaces", "fixture-two"]).unwrap_err().contains("did not return every selected model"));
+        assert!(compare(&["fixture alias with spaces"]).is_ok());
+        std::fs::remove_file(directory.join("partial-comparison")).unwrap();
+        std::fs::write(directory.join("malformed-comparison"), "fixture").unwrap();
+        let malformed = compare(&["fixture alias with spaces"]).unwrap_err();
+        assert!(malformed.contains("Unrecognized model comparison"));
+        assert!(!malformed.contains("fixture-private"));
+        std::fs::remove_file(directory.join("malformed-comparison")).unwrap();
+        std::fs::remove_file(directory.join("comparison-called")).unwrap();
+        assert_eq!(read().unwrap(), statistics);
+        assert_eq!(resolve("  fixture alias with spaces  ").unwrap(), r#"{"id":"fixture-resolved"}"#);
+        assert_eq!(std::fs::read_to_string(directory.join("resolution-called")).unwrap(), "fixture alias with spaces");
+        std::fs::remove_file(directory.join("resolution-called")).unwrap();
+        assert!(directory.join("statistics-called").exists());
+        std::fs::remove_file(directory.join("statistics-called")).unwrap();
+        std::fs::write(directory.join("version.txt"), "99.0.0\n").unwrap();
+        assert!(read().unwrap_err().contains("13.20.6 only"));
+        assert!(resolve("fixture alias with spaces").unwrap_err().contains("13.20.6 only"));
+        assert!(compare(&["fixture alias with spaces", "fixture-two"]).unwrap_err().contains("13.20.6 only"));
+        assert!(search().unwrap_err().contains("13.20.6 only"));
+        assert!(best().unwrap_err().contains("13.20.6 only"));
+        assert!(!directory.join("search-called").exists());
+        assert!(!directory.join("best-called").exists());
+        assert!(!directory.join("comparison-called").exists());
+        assert!(!directory.join("resolution-called").exists());
+        assert!(!directory.join("statistics-called").exists());
+        std::fs::write(directory.join("version.txt"), "v13.20.6\n").unwrap();
+        std::fs::write(directory.join("fail-statistics"), "fixture").unwrap();
+        std::fs::write(directory.join("fail-resolution"), "fixture").unwrap();
+        std::fs::write(directory.join("fail-comparison"), "fixture").unwrap();
+        for name in ["search", "best"] { std::fs::write(directory.join(format!("fail-{name}")), "fixture").unwrap(); }
+        for error in [search().unwrap_err(), best().unwrap_err()] {
+            assert!(error.contains("exit status"));
+            assert!(!error.contains("fixture-private"));
+        }
+        for name in ["search", "best"] { std::fs::remove_file(directory.join(format!("fail-{name}"))).unwrap(); }
+        let error = read().unwrap_err();
+        assert!(error.contains("exit status"));
+        assert!(!error.contains("fixture-private"));
+        let resolution_error = resolve("fixture alias with spaces").unwrap_err();
+        assert!(resolution_error.contains("exit status"));
+        assert!(!resolution_error.contains("fixture-private"));
+        let comparison_error = compare(&["fixture alias with spaces", "fixture-two"]).unwrap_err();
+        assert!(comparison_error.contains("exit status"));
+        assert!(!comparison_error.contains("fixture-private"));
+        std::fs::remove_file(directory.join("fail-statistics")).unwrap();
+        std::fs::remove_file(directory.join("fail-resolution")).unwrap();
+        std::fs::remove_file(directory.join("fail-comparison")).unwrap();
+        std::fs::write(directory.join("invalid-utf8"), "fixture").unwrap();
+        assert!(read().unwrap_err().contains("invalid UTF-8"));
+        assert!(resolve("fixture alias with spaces").unwrap_err().contains("invalid UTF-8"));
+        assert!(compare(&["fixture alias with spaces", "fixture-two"]).unwrap_err().contains("invalid UTF-8"));
+        assert!(search().unwrap_err().contains("invalid UTF-8"));
+        assert!(best().unwrap_err().contains("invalid UTF-8"));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn model_ranking_rejects_ignored_preferences_and_invalid_thresholds() {
+        for invalid in [
+            serde_json::json!({"capability":"arbitrary-name"}),
+            serde_json::json!({"useCase":"conversation"}),
+            serde_json::json!({"maxCost":0}),
+            serde_json::json!({"maxCost":-1}),
+            serde_json::json!({"minContext":0}),
+            serde_json::json!({"maxContext":0}),
+            serde_json::json!({"performance":"unverified"}),
+        ] {
+            let preferences = serde_json::from_value(invalid).unwrap();
+            assert!(super::model_search_args(&preferences).is_err());
+        }
+        for invalid in [serde_json::json!({"useCase":"--help"}), serde_json::json!({"excludeProviders":["--help"]})] {
+            assert!(super::model_recommendation_args(&serde_json::from_value(invalid).unwrap()).is_err());
+        }
+        assert!(serde_json::from_value::<super::ModelRecommendationPreferences>(serde_json::json!({"fast":true})).is_err());
+        assert!(super::model_search_args(&super::ModelSearchPreferences {
+            max_cost: Some(f64::INFINITY), ..serde_json::from_str("{}").unwrap()
+        }).is_err());
+    }
 
     enum ProcessEvent {
         Output(String, String),
@@ -811,6 +1668,9 @@ mod tests {
         let Ok(mode) = std::env::var("NEUROLINK_TEST_PROCESS_MODE") else {
             return;
         };
+        if let Some(marker) = std::env::var_os("NEUROLINK_PREPARATION_START_MARKER") {
+            std::fs::write(marker, "started").unwrap();
+        }
         match mode.as_str() {
             "immediate" => {
                 writeln!(std::io::stdout(), "\nIMMEDIATE_STDOUT").unwrap();
@@ -857,9 +1717,25 @@ mod tests {
                 std::io::stdout().flush().unwrap();
                 std::thread::sleep(Duration::from_secs(4));
             }
+            "tree-parent-exit" => {
+                let _descendant = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "tests::process_fixture", "--nocapture"])
+                    .env("NEUROLINK_TEST_PROCESS_MODE", "tree-descendant")
+                    .spawn().unwrap();
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while !std::path::Path::new("descendant-ready").exists() {
+                    assert!(std::time::Instant::now() < deadline, "descendant not ready");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                writeln!(std::io::stdout(), "\nTREE_PARENT_EXITING").unwrap();
+                std::io::stdout().flush().unwrap();
+            }
             "tree-descendant" => {
                 writeln!(std::io::stdout(), "\nTREE_DESCENDANT_READY").unwrap();
                 std::io::stdout().flush().unwrap();
+                writeln!(std::io::stderr(), "TREE_DESCENDANT_STDERR_READY").unwrap();
+                std::io::stderr().flush().unwrap();
+                std::fs::write("descendant-ready", b"synthetic").unwrap();
                 std::thread::sleep(Duration::from_secs(3));
                 std::fs::write("descendant-survived", b"synthetic").unwrap();
             }
@@ -912,7 +1788,7 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
-    #[ignore = "known limitation: Windows descendants are not terminated on cancellation"]
+    #[cfg(windows)]
     fn cancellation_closes_descendant_pipes_without_touching_unrelated_process() {
         let directory = std::env::temp_dir().join(format!("neurolink-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&directory).unwrap();
@@ -926,11 +1802,7 @@ mod tests {
             sentinel_command.env(key, &directory);
         }
         let mut sentinel = sentinel_command.spawn().unwrap();
-        let state = ProcessState {
-            children: Arc::new(Mutex::new(HashMap::new())),
-            stdin: Arc::new(Mutex::new(HashMap::new())),
-            cancelled: Arc::new(Mutex::new(HashSet::new())),
-        };
+        let state = ProcessState::default();
         let id = uuid::Uuid::new_v4().to_string();
         let (sender, receiver) = mpsc::channel();
         let output_sender = sender.clone();
@@ -947,10 +1819,12 @@ mod tests {
         ).unwrap();
         let mut parent_ready = false;
         let mut descendant_ready = false;
-        while !parent_ready || !descendant_ready {
+        let mut descendant_stderr_ready = false;
+        while !parent_ready || !descendant_ready || !descendant_stderr_ready {
             match receiver.recv_timeout(Duration::from_secs(3)).unwrap() {
                 ProcessEvent::Output(_, text) if text == "TREE_PARENT_READY" => parent_ready = true,
                 ProcessEvent::Output(_, text) if text == "TREE_DESCENDANT_READY" => descendant_ready = true,
+                ProcessEvent::Output(stream, text) if stream == "stderr" && text == "TREE_DESCENDANT_STDERR_READY" => descendant_stderr_ready = true,
                 ProcessEvent::Output(_, _) => {}
                 ProcessEvent::Finished(_) => panic!("tree exited before readiness"),
             }
@@ -974,18 +1848,73 @@ mod tests {
         if descendant_survived {
             std::fs::remove_file(directory.join("descendant-survived")).unwrap();
         }
+        if directory.join("descendant-ready").exists() {
+            std::fs::remove_file(directory.join("descendant-ready")).unwrap();
+        }
         std::fs::remove_dir(&directory).unwrap();
         assert!(unrelated_alive, "unrelated synthetic process was terminated");
         assert!(timely && !descendant_survived,
             "cancellation incomplete: timely completion={timely}, descendant survived={descendant_survived}");
     }
 
-    fn start_fixture(mode: &str) -> (ProcessState, String, mpsc::Receiver<ProcessEvent>) {
-        let state = ProcessState {
-            children: Arc::new(Mutex::new(HashMap::new())),
-            stdin: Arc::new(Mutex::new(HashMap::new())),
-            cancelled: Arc::new(Mutex::new(HashSet::new())),
+    #[test]
+    #[cfg(windows)]
+    fn normal_root_exit_closes_descendant_pipes_without_touching_unrelated_process() {
+        let directory = std::env::temp_dir().join(format!("neurolink-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let mut sentinel_command = Command::new(std::env::current_exe().unwrap());
+        sentinel_command.args(["--exact", "tests::process_fixture", "--nocapture"])
+            .env("NEUROLINK_TEST_PROCESS_MODE", "tree-sentinel")
+            .current_dir(&directory)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        for key in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
+            sentinel_command.env(key, &directory);
+        }
+        let mut sentinel = sentinel_command.spawn().unwrap();
+        let state = ProcessState::default();
+        let id = uuid::Uuid::new_v4().to_string();
+        let (sender, receiver) = mpsc::channel();
+        let output_sender = sender.clone();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "tests::process_fixture", "--nocapture"])
+            .env("NEUROLINK_TEST_PROCESS_MODE", "tree-parent-exit")
+            .current_dir(&directory);
+        for key in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
+            command.env(key, &directory);
+        }
+        start_cli_process(&state, &mut command, id.clone(),
+            move |stream, text| output_sender.send(ProcessEvent::Output(stream.into(), text.into())).map_err(|error| error.to_string()),
+            move |result| { let _ = sender.send(ProcessEvent::Finished(result)); },
+        ).unwrap();
+        let mut parent_exiting = None;
+        let mut stdout_ready = false;
+        let mut stderr_ready = false;
+        let result = loop {
+            match receiver.recv_timeout(Duration::from_secs(8)).unwrap() {
+                ProcessEvent::Output(_, text) if text == "TREE_PARENT_EXITING" => parent_exiting = Some(std::time::Instant::now()),
+                ProcessEvent::Output(stream, text) if stream == "stdout" && text == "TREE_DESCENDANT_READY" => stdout_ready = true,
+                ProcessEvent::Output(stream, text) if stream == "stderr" && text == "TREE_DESCENDANT_STDERR_READY" => stderr_ready = true,
+                ProcessEvent::Output(_, _) => {}
+                ProcessEvent::Finished(result) => break result,
+            }
         };
+        let timely = parent_exiting.is_some_and(|start| start.elapsed() < Duration::from_secs(2));
+        let unrelated_alive = sentinel.try_wait().unwrap().is_none();
+        assert!(sentinel.wait().unwrap().success());
+        let survived = directory.join("descendant-survived").exists();
+        std::fs::remove_file(directory.join("descendant-ready")).unwrap();
+        if survived { std::fs::remove_file(directory.join("descendant-survived")).unwrap(); }
+        std::fs::remove_dir(&directory).unwrap();
+        assert!(stdout_ready && stderr_ready, "descendant did not hold both pipes");
+        assert!(unrelated_alive, "unrelated synthetic process was terminated");
+        assert!(timely && !survived, "normal exit incomplete: timely={timely}, descendant survived={survived}");
+        assert_eq!(result, serde_json::json!({"cancelled":false,"exitCode":0,"error":null}));
+        assert!(!cancel_cli_process(&state, &id).unwrap());
+    }
+
+    fn start_fixture(mode: &str) -> (ProcessState, String, mpsc::Receiver<ProcessEvent>) {
+        let state = ProcessState::default();
         let id = uuid::Uuid::new_v4().to_string();
         let (sender, receiver) = mpsc::channel();
         let output_sender = sender.clone();
@@ -1120,11 +2049,7 @@ mod tests {
 
     #[test]
     fn process_reports_output_delivery_failure() {
-        let state = ProcessState {
-            children: Arc::new(Mutex::new(HashMap::new())),
-            stdin: Arc::new(Mutex::new(HashMap::new())),
-            cancelled: Arc::new(Mutex::new(HashSet::new())),
-        };
+        let state = ProcessState::default();
         let (sender, receiver) = mpsc::channel();
         let mut command = Command::new(std::env::current_exe().unwrap());
         command.args(["--exact", "tests::process_fixture", "--nocapture"])
@@ -1143,11 +2068,7 @@ mod tests {
 
     #[test]
     fn completion_response_is_available_without_a_finished_event() {
-        let state = ProcessState {
-            children: Arc::new(Mutex::new(HashMap::new())),
-            stdin: Arc::new(Mutex::new(HashMap::new())),
-            cancelled: Arc::new(Mutex::new(HashSet::new())),
-        };
+        let state = ProcessState::default();
         let output = Arc::new(Mutex::new(Vec::new()));
         let captured = output.clone();
         let mut command = Command::new(std::env::current_exe().unwrap());
@@ -1169,11 +2090,7 @@ mod tests {
 
     #[test]
     fn completion_response_preserves_delivery_errors() {
-        let state = ProcessState {
-            children: Arc::new(Mutex::new(HashMap::new())),
-            stdin: Arc::new(Mutex::new(HashMap::new())),
-            cancelled: Arc::new(Mutex::new(HashSet::new())),
-        };
+        let state = ProcessState::default();
         let mut command = Command::new(std::env::current_exe().unwrap());
         command.args(["--exact", "tests::process_fixture", "--nocapture"])
             .env("NEUROLINK_TEST_PROCESS_MODE", "immediate");
@@ -1188,11 +2105,7 @@ mod tests {
 
     #[test]
     fn completion_response_preserves_nonzero_exit_and_cancellation() {
-        let state = ProcessState {
-            children: Arc::new(Mutex::new(HashMap::new())),
-            stdin: Arc::new(Mutex::new(HashMap::new())),
-            cancelled: Arc::new(Mutex::new(HashSet::new())),
-        };
+        let state = ProcessState::default();
         let mut failure = Command::new(std::env::current_exe().unwrap());
         failure.args(["--exact", "tests::process_fixture", "--nocapture"])
             .env("NEUROLINK_TEST_PROCESS_MODE", "failure");
@@ -1240,6 +2153,197 @@ mod tests {
     }
 
     #[test]
+    fn process_preparation_cancellation_prevents_launch_and_cleans_state() {
+        let state = Arc::new(ProcessState::default());
+        let root = std::env::temp_dir().join(format!("nl preparation {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let marker = root.join("started");
+        let child_marker = marker.clone();
+        let id = uuid::Uuid::new_v4().to_string();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let captured = output.clone();
+        let worker_state = state.clone();
+        let worker_id = id.clone();
+        let worker = std::thread::spawn(move || {
+            tauri::async_runtime::block_on(super::run_cli_prepared(
+                &worker_state, worker_id,
+                move || {
+                    ready_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    let mut command = version_fixture("immediate");
+                    command.env("NEUROLINK_PREPARATION_START_MARKER", child_marker);
+                    Ok(("fixture".into(), command))
+                },
+                move |stream, text| {
+                    captured.lock().unwrap().push((stream.to_string(), text.to_string()));
+                    Ok(())
+                },
+            ))
+        });
+        ready_rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        let accepted = cancel_cli_process(&state, &id).unwrap();
+        let unknown = cancel_cli_process(&state, &uuid::Uuid::new_v4().to_string()).unwrap();
+        release_tx.send(()).unwrap();
+        let result = worker.join().unwrap().unwrap();
+        assert!(accepted, "known preparing session must accept cancellation");
+        assert!(!unknown);
+        assert_eq!(result, serde_json::json!({"cancelled":true,"exitCode":null,"error":null}));
+        assert!(output.lock().unwrap().is_empty(), "cancelled preparation launched CLI");
+        assert!(!marker.exists(), "cancelled preparation started CLI");
+        assert!(state.children.lock().unwrap().is_empty());
+        assert!(state.stdin.lock().unwrap().is_empty());
+        assert!(state.cancelled.lock().unwrap().is_empty());
+        assert!(state.sessions.lock().unwrap().is_empty());
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn process_preparation_errors_and_worker_failure_release_reservations() {
+        let state = ProcessState::default();
+        let id = uuid::Uuid::new_v4().to_string();
+        let failed = tauri::async_runtime::block_on(super::run_cli_prepared(
+            &state, id.clone(), || Err("synthetic preparation failure".into()), |_, _| Ok(()),
+        ));
+        assert_eq!(failed.unwrap_err(), "synthetic preparation failure");
+        let panicked = tauri::async_runtime::block_on(super::run_cli_prepared(
+            &state, id.clone(), || -> Result<(String, Command), String> { panic!("synthetic worker failure") },
+            |_, _| Ok(()),
+        ));
+        assert_eq!(panicked.unwrap_err(), "CLI command worker failed");
+        let spawn_failure = tauri::async_runtime::block_on(super::run_cli_prepared(
+            &state, id.clone(), || Ok(("fixture".into(), Command::new("__neurolink_missing_for_test__"))),
+            |_, _| Ok(()),
+        ));
+        assert!(spawn_failure.unwrap_err().contains("Unable to start NeuroLink"));
+        assert!(!cancel_cli_process(&state, &id).unwrap());
+        assert!(state.sessions.lock().unwrap().is_empty());
+        assert!(state.children.lock().unwrap().is_empty());
+        assert!(state.stdin.lock().unwrap().is_empty());
+        assert!(state.cancelled.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn process_preparation_future_drop_releases_reservation_without_launch() {
+        struct Noop;
+        impl std::task::Wake for Noop { fn wake(self: Arc<Self>) {} }
+        let state = ProcessState::default();
+        let id = uuid::Uuid::new_v4().to_string();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        tauri::async_runtime::block_on(async {
+            let mut future = Box::pin(super::run_cli_prepared(&state, id.clone(), move || {
+                ready_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                done_tx.send(()).unwrap();
+                Ok(("fixture".into(), version_fixture("immediate")))
+            }, |_, _| panic!("dropped future launched CLI")));
+            let waker = std::task::Waker::from(Arc::new(Noop));
+            let mut context = std::task::Context::from_waker(&waker);
+            assert!(std::future::Future::poll(future.as_mut(), &mut context).is_pending());
+            ready_rx.recv_timeout(Duration::from_secs(15)).unwrap();
+            drop(future);
+            assert!(!cancel_cli_process(&state, &id).unwrap());
+            assert!(state.sessions.lock().unwrap().is_empty());
+            release_tx.send(()).unwrap();
+            done_rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        });
+        assert!(state.children.lock().unwrap().is_empty());
+        assert!(state.stdin.lock().unwrap().is_empty());
+        assert!(state.cancelled.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn process_preparation_rejects_duplicate_preparing_and_running_sessions() {
+        let state = Arc::new(ProcessState::default());
+        let id = uuid::Uuid::new_v4().to_string();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let worker_state = state.clone();
+        let worker_id = id.clone();
+        let worker = std::thread::spawn(move || tauri::async_runtime::block_on(super::run_cli_prepared(
+            &worker_state, worker_id, move || {
+                ready_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(("fixture".into(), version_fixture("cancel")))
+            }, |_, _| Ok(()),
+        )));
+        ready_rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        let duplicate = tauri::async_runtime::block_on(super::run_cli_prepared(
+            &state, id.clone(), || panic!("duplicate preparation ran"), |_, _| Ok(()),
+        ));
+        assert_eq!(duplicate.unwrap_err(), "Process session is already active");
+        assert!(cancel_cli_process(&state, &id).unwrap());
+        release_tx.send(()).unwrap();
+        assert_eq!(worker.join().unwrap().unwrap(), serde_json::json!({"cancelled":true,"exitCode":null,"error":null}));
+        let (running_tx, running_rx) = mpsc::channel();
+        let worker_state = state.clone();
+        let worker_id = id.clone();
+        let worker = std::thread::spawn(move || tauri::async_runtime::block_on(super::run_cli_prepared(
+            &worker_state, worker_id, || Ok(("fixture".into(), version_fixture("cancel"))),
+            move |_, text| { if text == "SYNTHETIC_READY" { let _ = running_tx.send(()); } Ok(()) },
+        )));
+        running_rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        let duplicate = tauri::async_runtime::block_on(super::run_cli_prepared(
+            &state, id.clone(), || panic!("duplicate preparation ran"), |_, _| Ok(()),
+        ));
+        assert_eq!(duplicate.unwrap_err(), "Process session is already active");
+        assert!(cancel_cli_process(&state, &id).unwrap());
+        assert_eq!(worker.join().unwrap().unwrap()["cancelled"], true);
+        assert!(state.sessions.lock().unwrap().is_empty());
+        assert!(state.children.lock().unwrap().is_empty());
+        assert!(state.stdin.lock().unwrap().is_empty());
+        assert!(state.cancelled.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn process_dropped_running_future_retains_session_until_cleanup() {
+        let state = Arc::new(ProcessState::default());
+        let id = uuid::Uuid::new_v4().to_string();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let worker_state = state.clone();
+        let worker_id = id.clone();
+        let task = tauri::async_runtime::spawn(async move {
+            super::run_cli_prepared(&worker_state, worker_id,
+                || Ok(("fixture".into(), version_fixture("cancel"))),
+                move |_, text| { if text == "SYNTHETIC_READY" { let _ = ready_tx.send(()); } Ok(()) },
+            ).await
+        });
+        ready_rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        task.abort();
+        let duplicate = tauri::async_runtime::block_on(super::run_cli_prepared(
+            &state, id.clone(), || panic!("duplicate preparation ran"), |_, _| Ok(()),
+        ));
+        assert_eq!(duplicate.unwrap_err(), "Process session is already active");
+        assert!(cancel_cli_process(&state, &id).unwrap());
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while !state.sessions.lock().unwrap().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "running reservation did not drain");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(state.children.lock().unwrap().is_empty());
+        assert!(state.stdin.lock().unwrap().is_empty());
+        assert!(state.cancelled.lock().unwrap().is_empty());
+        assert!(!cancel_cli_process(&state, &id).unwrap());
+    }
+
+    #[test]
+    fn process_reservation_drop_cleans_a_poisoned_registry() {
+        let state = ProcessState::default();
+        let reservation = super::reserve_cli_session(&state, "synthetic-reservation").unwrap();
+        let sessions = state.sessions.clone();
+        assert!(std::thread::spawn(move || {
+            let _guard = sessions.lock().unwrap();
+            panic!("synthetic registry failure");
+        }).join().is_err());
+        drop(reservation);
+        let remaining = state.sessions.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(remaining.is_empty());
+    }
+
+    #[test]
     fn redacts_assignments_and_token_shapes() {
         let input = "OPENAI_API_KEY=sk-abcdefghijklmnop --password secret Bearer abc123def";
         let result = redact(input);
@@ -1255,6 +2359,7 @@ mod tests {
             args: vec!["generate".to_string(), "Hello world".to_string()],
             cwd: Some("/workspace".to_string()),
             distro: Some("Ubuntu".to_string()),
+            installation: None,
         };
         let (program, command) = build_command(&request).unwrap();
         let args: Vec<String> = command
@@ -1285,6 +2390,7 @@ mod tests {
             args: vec!["--version".to_string()],
             cwd: None,
             distro: Some("Ubuntu".to_string()),
+            installation: None,
         };
         let (_, command) = build_command(&request).unwrap();
         let args: Vec<String> = command.get_args()
@@ -1299,8 +2405,9 @@ mod tests {
             args: vec![],
             cwd: None,
             distro: None,
+            installation: None,
         };
-        let error = discover_cli(request).expect_err("missing executable must fail");
+        let error = tauri::async_runtime::block_on(discover_cli(request)).expect_err("missing executable must fail");
 
         assert!(error.contains("Unable to start NeuroLink executable"));
     }
@@ -1714,6 +2821,33 @@ mod tests {
     #[ignore = "requires a build with an explicit fresh NEUROLINK_GUI_TEST_PROFILE"]
     fn isolated_profile_enforces_command_boundaries() {
         assert!(super::startup_profile::active(), "compile-time native profile required");
+        let provider_candidate = super::installation_discovery::Selection {
+            runtime: super::installation_discovery::Runtime::WindowsNative,
+            node: "C:\\synthetic\\node.exe".into(), package: "C:\\synthetic\\package".into(),
+        };
+        assert_eq!(
+            tauri::async_runtime::block_on(super::provider_catalog_ipc::discover_provider_catalog(provider_candidate)).unwrap_err(),
+            "Provider catalogue is unavailable in the isolated test profile"
+        );
+        let candidate = super::installation_discovery::Selection {
+            runtime: super::installation_discovery::Runtime::WindowsNative,
+            node: "C:\\synthetic\\node.exe".into(), package: "C:\\synthetic\\package".into(),
+        };
+        assert!(matches!(
+            tauri::async_runtime::block_on(super::inspect_installation(candidate)),
+            super::installation_discovery::Outcome::Error { message }
+                if message == "Installation inspection is unavailable in an isolated native test profile"
+        ));
+        let selected = super::installation_discovery::Installation {
+            runtime: super::installation_discovery::Runtime::WindowsNative,
+            node: "C:\\synthetic\\node.exe".into(), package: "C:\\synthetic\\package".into(),
+            entry: "C:\\synthetic\\package\\cli.js".into(), name: "@juspay/neurolink".into(), version: "13.20.6".into(),
+        };
+        let refusal = "Selected installation verification is unavailable in an isolated native test profile";
+        assert_eq!(tauri::async_runtime::block_on(super::verify_execution_installation(selected.clone())).unwrap_err(), refusal);
+        assert_eq!(super::build_command(&super::RunRequest {
+            executable: None, args: vec![], cwd: None, distro: None, installation: Some(selected),
+        }).unwrap_err(), refusal);
         let mut command = Command::new(std::env::current_exe().unwrap());
         command.args(["--exact", "tests::isolated_profile_command_fixture", "--nocapture"])
             .env_clear()
@@ -1735,6 +2869,7 @@ mod tests {
         assert!(super::build_npm_command("install", Some("synthetic-wsl")).is_err());
         let request = super::RunRequest {
             executable: None, args: Vec::new(), cwd: None, distro: Some("synthetic-wsl".into()),
+            installation: None,
         };
         assert!(super::build_command(&request).is_err());
         let foreign = root.parent().unwrap().join(format!("native-foreign-{}", uuid::Uuid::new_v4()));

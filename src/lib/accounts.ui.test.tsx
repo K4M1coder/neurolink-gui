@@ -48,6 +48,11 @@ describe('rendered account safety', () => {
   let container: HTMLDivElement
   let root: Root
   let storage: Map<string, string>
+  const installation = {
+    runtime: { kind: 'windows_native' as const }, node: 'C:\\synthetic\\node.exe',
+    package: 'C:\\synthetic\\package', entry: 'C:\\synthetic\\package\\cli.js',
+    name: '@juspay/neurolink', version: '13.20.6',
+  }
 
   function button(label: string): HTMLButtonElement {
     const found = [...container.querySelectorAll('button')].find((item) => item.textContent === label)
@@ -68,11 +73,14 @@ describe('rendered account safety', () => {
     vi.mocked(invoke).mockReset()
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === 'inspect_environment') {
-        return { runtime: 'windows', node: 'synthetic', npm: 'synthetic', neurolink: '13.20.2 synthetic', wsl_distributions: [] }
+        return { runtime: 'windows', node: 'synthetic', npm: 'synthetic', neurolink: '13.20.6 synthetic', wsl_distributions: [] }
       }
       if (command === 'discover_cli') return 'Commands:\n  auth  Authentication\n  generate  Generate'
-      if (command === 'discover_accounts') {
-        return JSON.stringify([{ key: 'codex:synthetic', provider: 'codex', label: 'synthetic', tokenStatus: 'valid' }])
+      if (command === 'inspect_installation') return { status: 'found', ...installation }
+      if (command === 'verify_execution_installation') return installation
+      if (command === 'inspect_account_store') return {
+        status: 'found', path: 'C:\\synthetic\\tokens.json', schemaVersion: '2.0', encoding: 'plain-json',
+        rows: [{ key: 'codex:synthetic', hasAccessToken: true, disabled: null, expiresAt: null }],
       }
       throw new Error(`Unexpected synthetic IPC: ${command}`)
     })
@@ -81,16 +89,24 @@ describe('rendered account safety', () => {
     document.body.append(container)
     root = createRoot(container)
     await act(async () => { root.render(<App />) })
+    for (const [id, value] of [['installation-node', installation.node], ['installation-package', installation.package]]) {
+      const field = container.querySelector<HTMLInputElement>(`#${id}`)!
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    await act(async () => { button('Inspect installation').click() })
+    await act(async () => { button('Use this installation').click() })
     await act(async () => { button('Users & accounts').click() })
-    await act(async () => { button('Sync accounts').click() })
+    await act(async () => { button('Read account store').click() })
     expect(container.textContent).toContain('codex:synthetic')
-    expect(vi.mocked(invoke).mock.calls.some(([command]) => command === 'discover_accounts')).toBe(true)
-    expect(container.querySelector<HTMLInputElement>('#codex-label')?.disabled).toBe(true)
+    expect(vi.mocked(invoke).mock.calls.some(([command]) => command === 'inspect_account_store')).toBe(true)
     for (const label of ['Enable', 'Disable', 'Remove', 'Import existing Codex login (unavailable)']) {
       expect(button(label).disabled).toBe(true)
     }
     expect(container.textContent).toContain(ACCOUNT_CHANGES_UNAVAILABLE)
-    expect(container.textContent).toContain('advanced command runner is separate')
+    expect(container.textContent).toContain('separate advanced runner')
     vi.mocked(invoke).mockClear()
   })
 
@@ -114,13 +130,6 @@ describe('rendered account safety', () => {
       .toBe(ACCOUNT_CHANGES_UNAVAILABLE)
   }
 
-  it('refuses a forced form submission without IPC or false success', async () => {
-    const form = container.querySelector<HTMLFormElement>('form.account-import')!
-    const event = new Event('submit', { bubbles: true, cancelable: true })
-    await expectBlocked(() => { form.dispatchEvent(event) })
-    expect(event.defaultPrevented).toBe(true)
-  })
-
   it.each(['Enable', 'Disable', 'Remove', 'Import existing Codex login (unavailable)'])(
     'refuses a forced %s button without IPC or false success',
     async (label) => {
@@ -132,11 +141,12 @@ describe('rendered account safety', () => {
   )
 
   it('keeps read-only refresh and the separate advanced runner available', async () => {
-    await act(async () => { button('Sync accounts').click() })
+    await act(async () => { button('Read account store').click() })
     expect(invoke).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(invoke).mock.calls[0]?.[0]).toBe('discover_accounts')
-    expect(container.textContent).toContain('1 accounts discovered.')
+    expect(vi.mocked(invoke).mock.calls[0]?.[0]).toBe('inspect_account_store')
+    expect(container.textContent).toContain('1 stored account entries read.')
     await act(async () => { button('Execute').click() })
+    await act(async () => { button('Discover commands').click() })
     expect(button('Run').disabled).toBe(false)
   })
 })

@@ -49,6 +49,151 @@ without damaging existing data or unrelated processes.
 
 ## Observed CLI capabilities
 
+### Basic text generation
+
+Provide a dedicated Generate surface for the observed 13.20.6 `generate`
+contract, without entering commands, arguments or configuration JSON.
+Require an explicitly activated canonical installation and a loaded registry
+text model; show its provider rather than inventing a connection status.
+Named controls cover prompt, optional system instructions, temperature and
+maximum output tokens. Preserve prompt text, including newlines and
+option-looking content, as a single argument value. Reject empty prompts,
+invalid numbers and more than 8 KiB of combined UTF-8 prompt/system input
+before any request or confirmation; this is a GUI transport limit.
+
+Confirm provider access, possible charges and initialization of configured
+integrations before starting. Request quiet JSON text output with tools and
+internal provider/model fallback disabled; do not request output files, media,
+agents or analytics. These options do not certify that SDK initialization has
+no other configured effects.
+
+Use the existing owned CLI session, output delivery and cancellation protocol.
+Render only validated generated content and SDK-reported provider/model fields,
+not diagnostic stdout, stderr or arbitrary response metadata. Bound collected
+stdout to 8 MiB and report overflow, invalid JSON, empty content, nonzero exit,
+delivery failure and cancellation distinctly; no invalid result becomes a
+success. Do not log prompt/system instructions, output or raw errors.
+Keep drafts/results across navigation during a request, reset on execution
+context changes and prevent changing context while its process runs.
+Synthetic tests must prove confirmation refusal, exact selected request,
+malformed/private errors, cancellation, navigation and context invalidation.
+Media, attachments, agents, streaming and remaining generation options are
+separate incomplete workflows, not certified by this basic text form.
+
+### Selected provider catalogue
+
+The Providers interface must show the selected inspected installation's
+verified declarative provider catalogue, not treat the setup command's small
+list as complete or infer configured connections. Accept only the observed
+13.20.6 source snapshot. Reading contracts must not import SDK modules,
+instantiate providers, create profiles or execute the CLI.
+
+Show searchable provider identities, aliases, protocol, credential-field
+names and declared environment requirements, including alternatives that
+must be supplied together. These are metadata, not credential values,
+authentication guarantees or tested connections. Keep execution context and
+configuration writes separate. Reject malformed, private and mismatched
+installation responses with fixed errors; discard pending results when the
+candidate changes. First write failing parser and interface cases.
+The inspected canonical paths persist across Installation/Providers navigation
+and are used directly for catalogue acquisition, without a global CLI fallback.
+Changes to either inspected path or the selected distribution clear the target.
+Record catalogue verification results using generic activity messages.
+
+### Explicit selected CLI execution
+
+Inspection and catalogue loading must remain read-only. A separate named
+activation control must revalidate the six-field candidate before using it
+for CLI actions. Activation itself must not import the SDK or run the CLI.
+Existing detected-CLI behavior may remain explicitly identified until the
+user selects an installation; invalidating a selected installation must
+disable its CLI actions, never silently return to the detected CLI.
+
+Every CLI adapter, including help discovery, providers, models, version
+guards and the advanced runner, must use the selected canonical Node and
+entry as separate arguments. Revalidate runtime, paths, entry, package name
+and observed supported version before execution. Reject changed candidates,
+mixed runtime/distribution or caller executable overrides with fixed private
+errors. Preserve cwd, arguments, output delivery and cancellation behavior.
+Potentially initializing or billable commands still require user action.
+Cancellation accepted while a known session is preparing must prevent CLI
+startup. Unknown sessions must not allocate cancellation state; preparation
+failure, dropped requests and terminal completion must leave no reservations.
+
+Test missing/malformed/context-changed candidates, forced adapter arguments
+retaining the CLI entry, paths containing spaces, shell-looking arguments,
+version checks using the same target, and profile refusal before any Node
+guard can be removed. Slow revalidation must not block the desktop thread.
+Synthetic executable fixtures do not certify native Linux/WSL or real SDK
+execution. This integration does not enable unsafe configuration saves,
+provider persistence, npm target updates or owned server lifecycle.
+
+### Read-only installation candidate inspection
+
+Installation must offer named Node executable and NeuroLink package-directory
+fields for the host runtime or explicitly selected WSL distribution. Inspect
+only that candidate through a typed asynchronous command, without importing
+the SDK, running its CLI entry or testing any provider. Show canonical Node,
+package and entry paths, package identity, version and runtime in a table.
+Distinguish missing, unsupported and failed inspections from a found candidate.
+Choose a trusted Node executable: path inspection is not executable-signature
+verification.
+Inherited Node preload, coverage, compile-cache and redirected-warning
+settings must not execute hooks or create files during this read-only probe.
+
+Inspection alone does not activate the CLI execution target.
+Label that boundary explicitly and keep activation a separate action;
+neither a version string nor discovery proves compatibility or connection.
+Changing runtime, distribution or either path clears the candidate, and
+responses from older contexts must not appear. Unknown/malformed responses
+must show a fixed error, not their private fragments. The isolated native
+verification profile must refuse this new entry point rather than letting it
+strip the profile's Node network guard.
+
+Acceptance tests must first fail for absent native inspection and GUI fields:
+valid scoped metadata without CLI execution, missing/malformed/wrong manifest
+and escaping entry, constructed WSL arguments, pending controls, stale
+context/path clearing, and private-response masking. Native Linux and
+packaged IPC certification remain mandatory separate delivery gates.
+
+The installed 13.20.6 parser graph has been statically inventoried in
+[the portable operation matrix](public-operation-matrix.json):
+162 public registration/default records and two hidden internal records.
+Expanding one grouped dynamic setup-provider selector produces 270 public
+paths, not 270 independently verified capabilities. The static inventory
+does not certify provider dispatch, option/action behavior, SDK-only APIs,
+selected-runtime compatibility or working GUI coverage. All remain explicit
+verification requirements; Execute-only access does not close a GUI workflow.
+
+Model resolution must be available through a named form: choose a loaded
+registry model or enter its name/alias, then inspect the SDK's returned
+identifier, name, provider, description, category, capabilities, listed
+input/output pricing, performance, context/output limits, aliases and optional
+release date in a read-only table. It is metadata, not a connection or billing
+test. Verify 13.20.6 in the selected executable/cwd/distribution before
+resolution. Invalid input/output, failed versions/exits and stale context
+responses must not publish successful details or sensitive source fragments.
+
+Model comparison must accept one or more selected registry references and
+display returned model details and capability, performance, price and context
+summaries without Execute. In 13.20.6, unresolved references are silently
+discarded when at least one reference resolves. The GUI must reject incomplete
+responses rather than report a successful comparison of a smaller selection.
+Price extremes mean listed input plus output rates, not billed usage.
+
+Model search and recommendation must use named forms and structured SDK
+ranking tables/details. Search criteria are scoring preferences, not strict
+filters: matching capabilities, use cases, costs, contexts and performance
+increase or decrease scores. Do not offer arbitrary model-name search or the
+unmapped search conversation choice as working SDK controls. Recognize the
+13.20.6 no-results message explicitly, never arbitrary output as an empty list.
+Recommendation preferences are also scores/penalties, not enforced provider
+exclusions or capability guarantees; scores may exceed 100. Hide the unused
+best-command fast flag. Retain SDK explanations as attributed, unverified
+metadata rather than billing/availability claims. Reject malformed output and
+invalid thresholds, discard stale context responses, and preserve result
+identifiers, match reasons, alternatives and full model details.
+
 The following is evidence from the locally installed NeuroLink 13.20.2, not a
 promise about other versions or WSL installations:
 
@@ -71,6 +216,13 @@ a lock after a timeout or certain errors. Concurrent external writes are not
 protected by the GUI's in-process action guard and may cause lost updates.
 Until a protection against external concurrent writers is established,
 account import, removal, enabling and disabling are unavailable in the GUI.
+Current public 13.20.6 source confirms this is not only a historical risk:
+`dist/auth/tokenStore.js:974-983,1006-1015,1027-1066` executes the mutation
+after a no-op lock release on lock errors or its five-second timeout, and can
+remove a thirty-second-old lock even when its owner is alive. The GUI must not
+treat `saveTokensIf` or its own action guard as cross-process protection.
+`dist/config/configManager.js:255-278` also falls back on read errors and
+persists configuration with an uncoordinated direct write.
 Account discovery remains available; the advanced command runner is not
 covered by this restriction.
 Token status must not be presented as proxy-pool status, which the observed
@@ -98,7 +250,119 @@ handling and platform-specific permission preservation are established.
 A read followed by a rename cannot prevent a concurrent external writer
 from losing its update.
 
+### Read-only token-store inspection contract
+
+The 13.20.6 SDK reader can rename an unreadable token store to quarantine
+(`dist/auth/tokenStore.js:847-874,933-945`), so its account-list command is not
+a guaranteed read-only file inspection. Replace dedicated account discovery
+with a pure snapshot reader; do not import the SDK, run its CLI, refresh tokens,
+quarantine files, create directories or change bytes/permissions.
+
+- Require explicit selected 13.20.6 installation context, revalidated before
+  reading. Detected/unsupported/unavailable contexts must not fall back to
+  SDK account listing.
+- Read the selected Node runtime's default `.neurolink/tokens.json`
+  (`dist/auth/tokenStore.js:80-111`) or an explicitly supplied absolute file.
+  Preserve the runtime home used for the encoding key; no user-selectable
+  arbitrary key or silent alternate profile.
+- Support observed schema `2.0`, plain JSON, prefixed UTF-8 obfuscation and
+  legacy Latin-1/code-unit obfuscation
+  (`dist/auth/tokenStore.js:903-931,1118-1159`). Obfuscation is not encryption.
+  Unknown versions/invalid encodings fail privately without repair.
+- Bound ordinary-file reads to 8 MiB and 4096 rows; reject unsafe file types,
+  malformed entries and oversized fields, not partial or success-shaped data.
+  Missing files have an explicit missing outcome, not a successful empty pool.
+- Return only source path, schema/encoding and exact stored account keys,
+  access-token presence, stored disabled flag and stored expiry (nullable
+  when absent). Never return token values, refresh tokens, arbitrary metadata
+  or inferred connection/validity/proxy status. Absent flags stay unreported.
+  Expiry numbers outside the Date range remain explicit metadata.
+- Show source-qualified tables with search/pagination, pending disable and
+  context invalidation/stale suppression. Keep mutation controls unavailable.
+- Before acceptance, test all three encodings, Unicode versus the legacy
+  limitation, missing/corrupt/bounded files, private output, unchanged file
+  bytes/directory entries, SDK-entry non-execution, strict IPC/context/profile
+  guards and the dedicated interface. Synthetic tests do not certify native
+  packaged, Linux or live WSL workflows.
+
+### Declared MCP configuration inspection
+
+NeuroLink 13.20.6 reads JSON project MCP declarations from `.mcp-config.json`
+or an explicit config path (`dist/mcp/projectConfigTrust.js:129-161,202-212`).
+Its loader can execute commands and connect to URLs
+(`dist/mcp/externalServerManager.js:312-390`); file inspection must not do so.
+
+- In the existing Configuration surface, recognize JSON `mcpServers` objects
+  and the canonical filename. Show exact server names in a searchable,
+  paginated table with selectable declaration details.
+  Discover the canonical project file alongside existing dotenv/config files
+  on native Windows/Linux and selected WSL.
+- Preserve all declared fields, including unknown fields, argument arrays,
+  environment references and headers. Reuse the existing field projection;
+  do not expand references, infer transports/defaults or claim valid,
+  trusted, connected or running servers.
+- Mask all values until the existing explicit reveal confirmation is accepted.
+  Search names and field names/types, never hidden values. Render names and
+  values as text, not markup.
+- Missing/non-object `mcpServers` in the canonical JSON file is an explicit
+  declaration error, not a healthy empty list. Keep generic file fields
+  inspectable. Non-object server entries remain visible as invalid structures;
+  do not silently drop them or claim SDK validation.
+- Source, imported and unsaved-draft provenance remains visible. Reopening
+  or changing a file resets selection, search and reveal state. No SDK,
+  trust-store write, server start, connection, file write or credential save
+  is performed. This does not implement runtime MCP list/add/remove.
+- Acceptance: focused parser and App tests for literal names, private values,
+  malformed/empty declarations, search/paging/details and reopening; existing
+  configuration regression tests; lint/types/build/packages with SBOMs.
+  Permitted rendered checks and native certification remain separate evidence.
+
 ## User-visible acceptance criteria
+
+### Native Windows execution ownership
+
+- Start each generic CLI child suspended, assign its Windows job before
+  resuming its initial thread, and retain ownership for the execution.
+- Cancellation terminates that owned tree, including descendants holding
+  stdout/stderr; repeated cancellation is idempotent and unrelated processes
+  remain alive.
+- A normal root exit also ends its execution-owned descendants before pipe
+  readers are joined. Detached services need the dedicated owned-runtime
+  lifecycle, not an indefinitely retained generic command.
+- Startup failure cleanup must be bounded and report unconfirmed termination;
+  never wait indefinitely on a suspended child after termination failure.
+- This guarantee is Windows-native only; Linux and WSL descendant ownership
+  remains a separate verification requirement.
+
+### Model registry statistics
+
+- Registry stats displays NeuroLink's JSON totals, provider/category/capability
+  breakdowns and pricing in tables, not in the advanced process-output pane.
+- The backend verifies version 13.20.6 in the selected executable/runtime and
+  working directory before invoking `models stats --format json`. Unsupported
+  versions, failures and malformed output are explicit errors.
+- Responses from an older selection cannot appear after context changes.
+- Pricing is the SDK's sum of listed input/output rates per 1K tokens, not
+  billed usage or a connection test. The SDK's `free` count means zero listed
+  input rate only. Missing numeric pricing is shown unavailable, never zero.
+
+### Structured configuration inspection
+
+- Opening a supported dotenv, JSON or YAML file displays a searchable field
+  table with values masked, not an automatically exposed raw textarea.
+- Nested and unknown fields remain inspectable; dotenv uses last-assignment
+  semantics without evaluating environment interpolation. YAML references
+  and cycles remain finite and explicitly identified.
+- All fields remain reachable through pagination. Search uses field names
+  and types, never hidden values.
+- Reveal and raw viewing require confirmation and reset on source/context
+  changes. Invalid syntax reports a safe error without exposing source text.
+- Import works without opening a destination file; the imported filename
+  determines format. Only the latest asynchronous selection publishes data.
+- Source, imported and unsaved draft values are distinguished from effective
+  runtime configuration. Raw export requires confirmation and preserves the
+  decoded text; it does not promise original binary encoding.
+- This inspection does not enable unsafe writes or certify configuration CRUD.
 
 Git isolation verification must compare the protected repository configuration
 and index even when a synthetic child process fails. Unexpected differences

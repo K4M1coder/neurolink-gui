@@ -1,10 +1,12 @@
+import { stripCliColors } from './cli'
+
 export interface DiscoveredProvider {
   id: string
   name: string
 }
 
 export function parseProviderList(output: string): DiscoveredProvider[] {
-  const text = output.replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g'), '')
+  const text = stripCliColors(output)
   if (!text.includes('NeuroLink Supported AI Providers')) {
     throw new Error('Unrecognized provider list from NeuroLink')
   }

@@ -5,7 +5,7 @@ export interface DiscoveredAccount {
   status: string
 }
 
-export const ACCOUNT_CHANGES_UNAVAILABLE = 'Account changes are unavailable: NeuroLink 13.20.2 tokenStore.js uses a best-effort lock and can continue without a lock after a timeout or error. Concurrent external writers can cause lost updates. Account discovery remains read-only.'
+export const ACCOUNT_CHANGES_UNAVAILABLE = 'Account changes are unavailable: NeuroLink 13.20.6 tokenStore.js uses a best-effort lock and can continue without a lock after a timeout or error. Concurrent external writers can cause lost updates. This view reads stored metadata without using the SDK account-list reader, which can quarantine corrupt files.'
 
 export function parseAccounts(text: string): DiscoveredAccount[] {
   const parsed: unknown = JSON.parse(text)

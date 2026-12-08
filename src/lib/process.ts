@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { installationTarget, type ExecutionContext, type InspectedInstallation } from './installation'
 
 export interface ProcessResult {
   cancelled: boolean
@@ -11,6 +12,20 @@ interface ProcessRequest {
   args: string[]
   cwd: string | null
   distro: string | null
+  installation?: InspectedInstallation
+}
+
+export function createCliRequest(
+  args: string[], cwd: string, distro: string, context: ExecutionContext,
+): ProcessRequest {
+  const request = { executable: null, args, cwd: cwd || null, distro: distro || null }
+  if (context.mode === 'detected') return request
+  const installation = context.installation
+  if (!installation) throw new Error('Select and activate an installation before running CLI actions.')
+  if (installation.runtime.kind === 'wsl' ? installation.runtime.distribution !== distro : Boolean(distro)) {
+    throw new Error('The selected installation no longer matches this runtime. Inspect and activate it again.')
+  }
+  return { ...request, installation: installationTarget(installation) }
 }
 
 export function runCli(sessionId: string, request: ProcessRequest): Promise<ProcessResult> {

@@ -5,6 +5,10 @@ export interface CliInvocation {
   distro?: string
 }
 
+export function stripCliColors(text: string): string {
+  return text.replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g'), '')
+}
+
 export function splitArgumentText(value: string): string[] {
   const args: string[] = []
   let current = ''
