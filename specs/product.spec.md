@@ -2,6 +2,10 @@
 
 ## Purpose and source of truth
 
+Configuration discovery includes an existing project `.mcp-config.json` in
+the selected native or WSL working directory, alongside existing candidates.
+Discovery lists paths only; it does not execute file contents or imply trust.
+
 Agent resume and handoff must preserve all recorded non-secret acceptance
 criteria, domain/owner, dependency-ordered work, verification and source-lot
 metadata, including fields unknown to the adapter. Existing adapter defaults

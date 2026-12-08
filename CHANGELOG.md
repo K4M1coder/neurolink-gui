@@ -10,6 +10,8 @@ constitution.
 
 ### Added
 
+- Discover an existing project `.mcp-config.json` alongside other local and
+  selected WSL configuration files; discovery does not execute its contents.
 - Windows debug-only native verification profile with isolated process and
   application-storage inputs, credential removal and a Node network guard;
   normal builds remain unchanged. This fixture is not an OS sandbox.

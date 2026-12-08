@@ -1,5 +1,11 @@
 # Desktop-shell bounded inventory removal
 
+## Project MCP file discovery
+
+Extend the existing native and WSL project-file candidate lists with the
+canonical MCP filename. Reuse the current Configuration file picker; keep
+declaration inspection and MCP runtime operations outside this change.
+
 1. Keep the existing NeuroLink discovery adapters and their runtime context;
    remove local-note navigation, rendering and mutation paths from the shell.
 2. Do not initialize, migrate, rewrite or remove the historical inventory

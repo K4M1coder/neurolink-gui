@@ -296,7 +296,7 @@ fn native_config_candidates(cwd: Option<&str>) -> Vec<String> {
     }
     let cwd = cwd.map(PathBuf::from).map(Ok).unwrap_or_else(std::env::current_dir);
     if let Ok(cwd) = cwd {
-        for name in [".env", "neurolink.config.yaml", "neurolink.config.yml", "neurolink.config.json"] {
+        for name in [".env", "neurolink.config.yaml", "neurolink.config.yml", "neurolink.config.json", ".mcp-config.json"] {
             let path = cwd.join(name);
             if path.is_file() {
                 candidates.push(path.to_string_lossy().into_owned());
@@ -311,7 +311,7 @@ fn wsl_config_candidates(distro: &str, cwd: Option<&str>) -> Result<Vec<String>,
 paths = []
 for suffix in ('*.yaml','*.yml','*.json'):
     paths.extend(glob.glob(os.path.expanduser('~/.neurolink/*config*' + suffix)))
-paths += [os.path.abspath(p) for p in ('.env','neurolink.config.yaml','neurolink.config.yml','neurolink.config.json') if os.path.isfile(p)]
+paths += [os.path.abspath(p) for p in ('.env','neurolink.config.yaml','neurolink.config.yml','neurolink.config.json','.mcp-config.json') if os.path.isfile(p)]
 print('\n'.join(p for p in sorted(set(paths)) if os.path.isfile(p)))"#;
     let mut command = Command::new("wsl.exe");
     command.arg("-d").arg(distro);
@@ -1333,6 +1333,20 @@ mod tests {
     fn rejects_invalid_json_before_config_write() {
         let error = validate_config_content("/tmp/neuro.json", "{not json").unwrap_err();
         assert!(error.contains("Invalid JSON configuration"));
+    }
+
+    #[test]
+    fn discovers_project_mcp_configuration_without_changing_it() {
+        let directory = std::env::temp_dir().join(format!("neurolink-mcp-discovery-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let target = directory.join(".mcp-config.json");
+        let content = r#"{"mcpServers":{"synthetic":{"command":"never-execute"}}}"#;
+        std::fs::write(&target, content).unwrap();
+        let candidates = super::native_config_candidates(Some(directory.to_str().unwrap()));
+        assert!(candidates.iter().any(|path| std::path::Path::new(path) == target), "Project MCP file was not discovered");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), content);
+        std::fs::remove_file(&target).unwrap();
+        std::fs::remove_dir(&directory).unwrap();
     }
 
     #[test]

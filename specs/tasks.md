@@ -1,5 +1,8 @@
 # NeuroLink GUI refactoring tasks
 
+- [ ] Verify project MCP filename discovery using isolated native and WSL
+      fixtures against the exact staged tree, without executing declarations.
+
 - [ ] Port and verify the prepared handoff-preservation fix in the integration
       checkout, retaining nested metadata and synthetic Git isolation; sign
       and validate its committed candidate when the signatory is available.

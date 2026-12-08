@@ -1,5 +1,11 @@
 # NeuroLink GUI verification checklist
 
+## Project MCP file discovery
+
+- [ ] Verify native and WSL discovery finds the synthetic project MCP file and
+      preserves fixture contents, while retaining existing dotenv discovery.
+- [ ] Validate the exact staged tree independently of other uncommitted lots.
+
 ## Delivery handoff preservation
 
 - [x] `node --test scripts/git-hooks/isolation.check.mjs`: nine passed,
