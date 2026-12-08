@@ -58,6 +58,8 @@ constitution.
 
 ### Fixed
 
+- Preserve nested and unknown non-secret delivery metadata during agent
+  resume and handoff instead of discarding acceptance criteria and evidence.
 - Report individual environment inspection failures as unknown instead of
   missing software; reject invalid version output and decode WSL UTF-16
   distribution names without embedded NUL characters.

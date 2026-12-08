@@ -68,3 +68,11 @@ npm and temporary inputs and block Node outbound connections. Set Tauri's
 supported application-directory override before opening its window. Keep normal
 builds unchanged, reject WSL and out-of-root configuration requests in test
 mode, and leave native launch/form submission blocked without specific approval.
+
+## Preserving resumable delivery state
+
+Preserve existing JSON fields before applying the adapter's standard defaults
+and current Git metadata in both resume/handoff paths. Reuse the synthetic
+repository sentinel tests: clear inherited Git configuration and disable
+optional Git index refresh in the test subprocess; compare config/index bytes
+afterward. No new state schema, migration or storage abstraction is needed.

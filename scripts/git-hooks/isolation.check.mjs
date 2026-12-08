@@ -74,3 +74,36 @@ for (const target of ['config', 'index']) {
     }
   })
 }
+
+for (const action of ['resume', 'handoff']) {
+  it(`agent ${action} preserves delivery metadata while refreshing Git context`, () => {
+    withRepositorySentinel(({ dir, env }) => {
+      const statePath = join(dir, '.agentic', 'session.json')
+      mkdirSync(join(dir, '.agentic'))
+      const initial = {
+        goal: 'Synthetic delivery',
+        phase: 'testing',
+        branch: 'stale-branch',
+        handoff_summary: 'previous summary',
+        acceptance: ['fixture round trip'],
+        domain: 'desktop-shell',
+        owner: 'fixture',
+        tasks: [{ id: 'verify', depends_on: ['specify'], status: 'pending' }],
+        evidence: [{ command: 'synthetic check', result: 'pass' }],
+        source_lots: { fixture: { tree: 'synthetic tree', blocked: ['signing'] } },
+      }
+      writeFileSync(statePath, JSON.stringify(initial))
+      const expectedBranch = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: dir, env, encoding: 'utf8' }).trim()
+      execFileSync(process.execPath, [
+        fileURLToPath(new URL('../agents/manager.mjs', import.meta.url)),
+        action, 'new synthetic summary',
+      ], { cwd: dir, env: { ...env, GIT_OPTIONAL_LOCKS: '0' }, stdio: 'pipe' })
+      const state = JSON.parse(readFileSync(statePath, 'utf8'))
+      for (const field of ['acceptance', 'domain', 'owner', 'tasks', 'evidence', 'source_lots', 'goal', 'phase']) {
+        assert.deepEqual(state[field], initial[field], `${action} lost ${field}`)
+      }
+      assert.equal(state.branch, expectedBranch)
+      assert.equal(state.handoff_summary, action === 'handoff' ? 'new synthetic summary' : initial.handoff_summary)
+    })
+  })
+}

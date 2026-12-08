@@ -1,5 +1,12 @@
 # NeuroLink GUI verification checklist
 
+## Delivery handoff preservation
+
+- [x] `node --test scripts/git-hooks/isolation.check.mjs`: nine passed,
+      including resume/handoff metadata and Git isolation sentinels.
+- [ ] Validate the signed committed candidate; source tests alone do not
+      certify integration or delivery.
+
 Earlier unit-test and package results did not demonstrate real NeuroLink
 integration, WSL configuration behavior or complete secret protection.
 These claims are superseded and require new evidence.

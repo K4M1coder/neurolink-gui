@@ -25,6 +25,7 @@ if (existsSync(statePath)) {
 if (action === 'handoff') {
   const summary = process.argv.slice(3).join(' ').trim()
   state = {
+    ...state,
     version: 1,
     branch,
     goal: state.goal || 'No active goal recorded',
@@ -38,6 +39,7 @@ if (action === 'handoff') {
   }
 } else {
   state = {
+    ...state,
     version: 1,
     branch,
     goal: state.goal || 'Resume repository work',

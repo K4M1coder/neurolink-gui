@@ -125,6 +125,10 @@ The Agent Manager can be restored by running `pnpm agent:resume`. It must read
 this constitution, `AGENTS.md`, the active handoff, branch state, spec tasks,
 and verification state before proposing work.
 
+Resume and handoff must retain non-secret delivery metadata, including
+unknown and nested criteria, dependencies, verification and source-lot fields.
+Refreshing Git context must not silently reduce the record to a closed subset.
+
 ## 5. Domain-driven development
 
 The first bounded contexts are:

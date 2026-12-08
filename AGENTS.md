@@ -58,6 +58,9 @@ Canonical handoff file: `.agentic/session.json`
 
 Handoff rules:
 
+- `agent:resume` and `agent:handoff` preserve non-secret delivery metadata,
+  including unknown/nested fields; do not replace the record with a closed
+  subset that loses criteria, dependencies, verification or source lots.
 - never track secrets or provider credentials;
 - update after every phase that changes requirements or code;
 - include exact verification commands and results;

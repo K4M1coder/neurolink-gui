@@ -1,5 +1,9 @@
 # NeuroLink GUI refactoring tasks
 
+- [ ] Port and verify the prepared handoff-preservation fix in the integration
+      checkout, retaining nested metadata and synthetic Git isolation; sign
+      and validate its committed candidate when the signatory is available.
+
 Prior claims that the local inventory configures NeuroLink are superseded.
 Complete each item only with observable verification evidence.
 

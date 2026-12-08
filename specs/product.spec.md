@@ -2,6 +2,12 @@
 
 ## Purpose and source of truth
 
+Agent resume and handoff must preserve all recorded non-secret acceptance
+criteria, domain/owner, dependency-ordered work, verification and source-lot
+metadata, including fields unknown to the adapter. Existing adapter defaults
+remain in effect while Git branch, changed-file status, timestamp and an
+explicit handoff summary are refreshed. Both actions retain nested metadata.
+
 NeuroLink GUI is a Windows and Linux desktop client for a selected local
 NeuroLink installation, including selected WSL distributions. The installed
 CLI and its documented configuration files are authoritative. Browser-local
