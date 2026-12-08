@@ -8,6 +8,18 @@ constitution.
 
 ## [Unreleased]
 
+## [0.3.16] - 2026-12-08
+
+Intended publication: **prerelease**. The GUI is incomplete and is not
+certified for all NeuroLink operations or platforms. Existing configuration
+file saves and dedicated account mutations remain disabled; provider, key,
+connection and MCP management CRUD and owned server lifecycle are not
+complete. New OpenAI file creation is limited to native Windows NTFS; the
+advanced runner remains available and is not subject to all dedicated-form
+restrictions. Windows debug packages and synthetic/source tests do not certify
+packaged desktop workflows, native Linux or selected WSL end-to-end behavior.
+Other platforms are not supported or certified.
+
 ### Added
 
 - Discover an existing project `.mcp-config.json` alongside other local and
