@@ -1,13 +1,13 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "NeuroLink GUI",
-  "version": "0.1.0",
+  "version": "0.3.16",
   "identifier": "io.k4m1coder.neurolink",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:1420",
-    "beforeDevCommand": "corepack pnpm dev",
-    "beforeBuildCommand": "corepack pnpm build"
+    "beforeDevCommand": "npm exec --yes pnpm@10 -- dev",
+    "beforeBuildCommand": "npm exec --yes --package=pnpm@10.34.9 -- pnpm build"
   },
   "app": {
     "windows": [

@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  merge_group:
 
 permissions:
   contents: read
@@ -16,6 +17,8 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
         with:
           version: 10.34.9
@@ -24,14 +27,29 @@ jobs:
           node-version: 24
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install pinned Syft
+        id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          syft-version: v1.34.1
       - name: Install Linux Tauri dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test
-      - run: pnpm lint
-      - run: pnpm build
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
-      - run: pnpm tauri build --debug
+      - run: pnpm checks
+        env:
+          SYFT_BINARY: ${{ steps.syft.outputs.cmd }}
+      - name: Validate release metadata
+        if: startsWith(github.ref, 'refs/heads/release/') || startsWith(github.base_ref, 'release/') || startsWith(github.event.merge_group.base_ref, 'refs/heads/release/')
+        run: pnpm release:check
+      - name: Retain packages and SBOMs
+        uses: actions/upload-artifact@v4
+        with:
+          name: application-and-sboms-${{ matrix.os }}
+          path: |
+            dist/sbom/*.cdx.json
+            src-tauri/target/release/bundle/
+            src-tauri/target/debug/bundle/
+          if-no-files-found: error
